@@ -1,0 +1,665 @@
+"""
+LeaFS — Tag-Indexed Auto-Learning System: Storage Operations
+
+Core storage library for reading/writing tag-indexed learning files.
+Uses JSON internally (stored with .yaml extension). Stdlib only.
+"""
+
+import hashlib
+import json
+import os
+import re
+import glob as _glob
+from datetime import datetime, timedelta
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Tag detection rules
+# ---------------------------------------------------------------------------
+TAG_RULES = {
+    "backend": ["backend/", "server/", "api/", "app/", "alembic/"],
+    "frontend": ["frontend/", "src/app/", "components/", "pages/", "styles/"],
+    "database": ["alembic/", "migrations/", "models/", "*.sql"],
+    "auth": ["auth/", "clerk", "session", "token", "password"],
+    "testing": ["test_", "tests/", "spec/", "__tests__/"],
+    "infra": ["docker", "deploy", "render", ".github/", "ci", "cd"],
+    "config": ["config", "settings", ".env", "ini"],
+    "patterns": [],  # cross-cutting fallback
+}
+
+# ---------------------------------------------------------------------------
+# Path helpers
+# ---------------------------------------------------------------------------
+
+def global_learnings_dir():
+    """Return ~/.claude/learnings/ — the global tier directory."""
+    return os.path.join(os.path.expanduser("~"), ".claude", "learnings")
+
+
+def project_learnings_dir(project_root=None):
+    """Return <project>/.claude/learnings/ or None if no project root."""
+    if project_root is None:
+        return None
+    d = os.path.join(project_root, ".claude", "learnings")
+    return d if os.path.isdir(d) else None
+
+
+def ensure_dir(path):
+    """mkdir -p equivalent. Never raises."""
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Low-level I/O
+# ---------------------------------------------------------------------------
+
+def _read_file(path):
+    """Read JSON file, return dict or {} on any failure."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _write_file(path, data):
+    """Write formatted JSON. Never raises."""
+    try:
+        ensure_dir(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Index operations
+# ---------------------------------------------------------------------------
+
+def load_index(tier_dir):
+    """Load index.yaml from tier directory."""
+    return _read_file(os.path.join(tier_dir, "index.yaml"))
+
+
+def save_index(tier_dir, index):
+    """Write index.yaml to tier directory."""
+    index["last_updated"] = datetime.utcnow().strftime("%Y-%m-%d")
+    _write_file(os.path.join(tier_dir, "index.yaml"), index)
+
+
+def update_index_tag(index, tag_name, file_name, count, summary):
+    """Add or update a tag entry in the index."""
+    index.setdefault("version", 1)
+    index.setdefault("tags", {})
+    index["tags"][tag_name] = {
+        "file": file_name,
+        "count": count,
+        "summary": summary,
+    }
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Tag file operations
+# ---------------------------------------------------------------------------
+
+def load_tag_file(tier_dir, tag_file):
+    """Load a tag file (e.g. backend.yaml) from tier directory."""
+    return _read_file(os.path.join(tier_dir, tag_file))
+
+
+def save_tag_file(tier_dir, tag_data):
+    """Write a tag file. tag_data must include 'tag' key for filename."""
+    tag_name = tag_data.get("tag", "unknown")
+    file_name = f"{tag_name}.yaml"
+    _write_file(os.path.join(tier_dir, file_name), tag_data)
+    return file_name
+
+
+# ---------------------------------------------------------------------------
+# Pending learnings (staging area before consolidation)
+# ---------------------------------------------------------------------------
+
+def load_pending(tier_dir):
+    """Load pending.yaml — list of unconsolidated learnings."""
+    data = _read_file(os.path.join(tier_dir, "pending.yaml"))
+    return data.get("learnings", [])
+
+
+def save_pending(tier_dir, learnings):
+    """Write pending.yaml with list of learnings."""
+    _write_file(os.path.join(tier_dir, "pending.yaml"), {"learnings": learnings})
+
+
+# ---------------------------------------------------------------------------
+# Uncategorized learnings (auto-promoted to new tag files)
+# ---------------------------------------------------------------------------
+
+def load_uncategorized(tier_dir):
+    """Load _uncategorized.yaml."""
+    return _read_file(os.path.join(tier_dir, "_uncategorized.yaml"))
+
+
+def save_uncategorized(tier_dir, data):
+    """Write _uncategorized.yaml."""
+    _write_file(os.path.join(tier_dir, "_uncategorized.yaml"), data)
+
+
+# ---------------------------------------------------------------------------
+# ID generation
+# ---------------------------------------------------------------------------
+
+def generate_id(tier_dir):
+    """Generate the next sequential learning ID (L001, L002, ...).
+
+    Scans ALL tag files + pending + uncategorized to find the max existing ID.
+    """
+    max_num = 0
+    pattern = re.compile(r"^L(\d+)$")
+
+    def _scan_learnings(learnings):
+        nonlocal max_num
+        for l in learnings:
+            lid = l.get("id", "")
+            m = pattern.match(lid)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+
+    # Scan all .yaml files in tier_dir
+    try:
+        for fname in os.listdir(tier_dir):
+            if not fname.endswith(".yaml"):
+                continue
+            data = _read_file(os.path.join(tier_dir, fname))
+            if "learnings" in data:
+                _scan_learnings(data["learnings"])
+    except OSError:
+        pass
+
+    return f"L{max_num + 1:03d}"
+
+
+# ---------------------------------------------------------------------------
+# Deduplication
+# ---------------------------------------------------------------------------
+
+def learning_fingerprint(rule):
+    """MD5-based fingerprint for dedup. Returns hex string."""
+    normalized = re.sub(r"\s+", " ", rule.strip().lower())
+    return hashlib.md5(normalized.encode("utf-8")).hexdigest()
+
+
+def _word_set(text):
+    """Extract a set of meaningful words from text."""
+    return set(re.findall(r"[a-z0-9_]+", text.lower()))
+
+
+def _jaccard_similarity(set_a, set_b):
+    """Jaccard similarity between two sets."""
+    if not set_a or not set_b:
+        return 0.0
+    intersection = len(set_a & set_b)
+    union = len(set_a | set_b)
+    return intersection / union if union > 0 else 0.0
+
+
+def find_similar(learnings, rule, threshold=0.8):
+    """Find a similar learning in the list.
+
+    Returns (index, similarity) or None.
+    Uses fingerprint exact match first, then word overlap.
+    """
+    fp = learning_fingerprint(rule)
+    rule_words = _word_set(rule)
+
+    best_idx = None
+    best_sim = 0.0
+
+    for i, l in enumerate(learnings):
+        existing_rule = l.get("rule", "")
+
+        # Exact fingerprint match
+        if l.get("_fingerprint") == fp:
+            return (i, 1.0)
+
+        # Word overlap similarity
+        existing_words = _word_set(existing_rule)
+        sim = _jaccard_similarity(rule_words, existing_words)
+
+        if sim > best_sim:
+            best_sim = sim
+            best_idx = i
+
+    if best_sim >= threshold:
+        return (best_idx, best_sim)
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Tag detection
+# ---------------------------------------------------------------------------
+
+def detect_tags(file_paths=None, tool_name=None, error_pattern=None, text=None):
+    """Detect relevant tags from various signals. Returns sorted list of tags."""
+    detected = set()
+    signals = []
+
+    if file_paths:
+        signals.extend(file_paths)
+    if tool_name:
+        signals.append(tool_name)
+    if error_pattern:
+        signals.append(error_pattern)
+    if text:
+        signals.append(text)
+
+    combined = " ".join(str(s) for s in signals).lower()
+
+    for tag, patterns in TAG_RULES.items():
+        if tag == "patterns":
+            continue
+        for pat in patterns:
+            pat_lower = pat.lower()
+            # Glob-style wildcard matching
+            if "*" in pat_lower:
+                regex = re.compile(re.escape(pat_lower).replace(r"\*", ".*"))
+                if regex.search(combined):
+                    detected.add(tag)
+                    break
+            elif pat_lower in combined:
+                detected.add(tag)
+                break
+
+    # If nothing matched, use patterns as fallback
+    if not detected and text:
+        detected.add("patterns")
+
+    return sorted(detected) if detected else ["patterns"]
+
+
+# ---------------------------------------------------------------------------
+# Scope detection
+# ---------------------------------------------------------------------------
+
+def detect_scope(text, project_root=None):
+    """Determine if a learning is project-scoped or global.
+
+    Returns "project" if project_root is provided and text references
+    project-local concepts; otherwise "global".
+    """
+    if not project_root:
+        return "global"
+
+    project_name = os.path.basename(os.path.abspath(project_root)).lower()
+    text_lower = text.lower() if text else ""
+
+    # Heuristics suggesting project scope
+    project_signals = [
+        project_name in text_lower,
+        "this project" in text_lower,
+        "our" in text_lower,
+        ".env" in text_lower,
+        "render" not in text_lower,
+        "docker" not in text_lower,
+    ]
+
+    # If most signals are project-local
+    if sum(project_signals) >= 2:
+        return "project"
+    return "global"
+
+
+# ---------------------------------------------------------------------------
+# Consolidation
+# ---------------------------------------------------------------------------
+
+def _generate_summary(learnings):
+    """Generate a short summary string from a list of learnings."""
+    if not learnings:
+        return ""
+    # Extract first few words from each rule, combine into a summary
+    keywords = []
+    for l in learnings[:8]:
+        rule = l.get("rule", "")
+        words = re.findall(r"[A-Za-z_]{3,}", rule)
+        keywords.extend(words[:4])
+    # Deduplicate while preserving order
+    seen = set()
+    unique = []
+    for w in keywords:
+        w_lower = w.lower()
+        if w_lower not in seen:
+            seen.add(w_lower)
+            unique.append(w)
+    return ", ".join(unique[:12]) if unique else ""
+
+
+def _promote_uncategorized(tier_dir, index, uncategorized, idx):
+    """Promote an uncategorized learning to its own tag file.
+
+    Moves the learning from _uncategorized into a new/existing tag file
+    based on its detected tags.
+    """
+    learning = uncategorized["learnings"].pop(idx)
+
+    # Determine target tag
+    tags = learning.get("tags", [])
+    target_tag = tags[0] if tags else "patterns"
+
+    tag_file_name = f"{target_tag}.yaml"
+    tag_data = load_tag_file(tier_dir, tag_file_name)
+
+    tag_data.setdefault("tag", target_tag)
+    tag_data.setdefault("auto", True)
+    tag_data.setdefault("learnings", [])
+
+    # Add learning with fingerprint
+    learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))
+    tag_data["learnings"].append(learning)
+
+    save_tag_file(tier_dir, tag_data)
+
+    # Update index
+    count = len(tag_data["learnings"])
+    summary = _generate_summary(tag_data["learnings"])
+    update_index_tag(index, target_tag, tag_file_name, count, summary)
+
+    return target_tag
+
+
+def consolidate_pending(tier_dir):
+    """Merge all pending learnings into appropriate tag files.
+
+    Applies deduplication and auto-promotion.
+    """
+    pending = load_pending(tier_dir)
+    if not pending:
+        return
+
+    index = load_index(tier_dir)
+    index.setdefault("tags", {})
+
+    remaining = []
+
+    for learning in pending:
+        tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
+        learning["tags"] = tags
+
+        # Add fingerprint
+        learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))
+
+        # Try each detected tag
+        placed = False
+        for tag in tags:
+            tag_file_name = f"{tag}.yaml"
+            tag_data = load_tag_file(tier_dir, tag_file_name)
+
+            tag_data.setdefault("tag", tag)
+            tag_data.setdefault("auto", True)
+            tag_data.setdefault("learnings", [])
+
+            # Check for similar existing learning
+            existing_learnings = tag_data["learnings"]
+            similar = find_similar(existing_learnings, learning.get("rule", ""))
+
+            if similar is not None:
+                # Reinforce existing learning
+                idx, sim = similar
+                existing = existing_learnings[idx]
+                existing["reinforced"] = existing.get("reinforced", 0) + 1
+                # Boost confidence
+                current_conf = existing.get("confidence", 0.5)
+                existing["confidence"] = min(1.0, current_conf + 0.05)
+                existing["last_used"] = datetime.utcnow().strftime("%Y-%m-%d")
+
+                # Update why if new one is more detailed
+                if len(learning.get("why", "")) > len(existing.get("why", "")):
+                    existing["why"] = learning["why"]
+
+                save_tag_file(tier_dir, tag_data)
+                count = len(tag_data["learnings"])
+                summary = _generate_summary(tag_data["learnings"])
+                update_index_tag(index, tag, tag_file_name, count, summary)
+                placed = True
+                break
+            else:
+                # Add new learning
+                tag_data["learnings"].append(learning)
+                save_tag_file(tier_dir, tag_data)
+                count = len(tag_data["learnings"])
+                summary = _generate_summary(tag_data["learnings"])
+                update_index_tag(index, tag, tag_file_name, count, summary)
+                placed = True
+                break
+
+        if not placed:
+            remaining.append(learning)
+
+    # Save any unplaced back to pending
+    save_pending(tier_dir, remaining)
+
+    # Save updated index
+    save_index(tier_dir, index)
+
+
+# ---------------------------------------------------------------------------
+# Decay
+# ---------------------------------------------------------------------------
+
+def run_decay(tier_dir, max_age_days=30, min_confidence=0.5):
+    """Archive old, low-confidence learnings.
+
+    Learnings older than max_age_days with confidence below min_confidence
+    are removed from their tag files.
+    """
+    now = datetime.utcnow()
+    cutoff = now - timedelta(days=max_age_days)
+    index = load_index(tier_dir)
+    index.setdefault("tags", {})
+
+    try:
+        filenames = os.listdir(tier_dir)
+    except OSError:
+        return
+
+    for fname in filenames:
+        if not fname.endswith(".yaml") or fname in ("index.yaml", "pending.yaml", "_uncategorized.yaml"):
+            continue
+
+        tag_data = _read_file(os.path.join(tier_dir, fname))
+        learnings = tag_data.get("learnings", [])
+        if not learnings:
+            continue
+
+        kept = []
+        for l in learnings:
+            created_str = l.get("created", "")
+            confidence = l.get("confidence", 0.5)
+            reinforced = l.get("reinforced", 0)
+
+            try:
+                created = datetime.strptime(created_str, "%Y-%m-%d")
+            except (ValueError, TypeError):
+                # Can't parse date — keep it
+                kept.append(l)
+                continue
+
+            # Keep if: recently used, high confidence, reinforced, or not old enough
+            if reinforced >= 3:
+                kept.append(l)
+                continue
+
+            if confidence >= min_confidence:
+                kept.append(l)
+                continue
+
+            if created >= cutoff:
+                kept.append(l)
+                continue
+
+            # Decay this learning — don't add to kept
+            pass
+
+        if len(kept) != len(learnings):
+            tag_data["learnings"] = kept
+            _write_file(os.path.join(tier_dir, fname), tag_data)
+
+            # Update index
+            tag_name = tag_data.get("tag", fname.replace(".yaml", ""))
+            count = len(kept)
+            summary = _generate_summary(kept)
+            update_index_tag(index, tag_name, fname, count, summary)
+
+    save_index(tier_dir, index)
+
+
+# ---------------------------------------------------------------------------
+# Retrieval
+# ---------------------------------------------------------------------------
+
+def get_learnings_for_context(tier_dir, relevant_tags=None):
+    """Get formatted learnings string for context injection.
+
+    If relevant_tags is provided, only returns learnings matching those tags.
+    Otherwise returns all learnings from the index.
+    """
+    index = load_index(tier_dir)
+    tags = index.get("tags", {})
+    if not tags:
+        return ""
+
+    lines = []
+
+    for tag_name, tag_info in sorted(tags.items()):
+        # Filter by relevant tags if specified
+        if relevant_tags and tag_name not in relevant_tags:
+            continue
+
+        tag_file = tag_info.get("file", f"{tag_name}.yaml")
+        tag_data = load_tag_file(tier_dir, tag_file)
+        learnings = tag_data.get("learnings", [])
+
+        if not learnings:
+            continue
+
+        lines.append(f"## {tag_name}")
+        for l in learnings:
+            rule = l.get("rule", "")
+            why = l.get("why", "")
+            conf = l.get("confidence", 0)
+            lid = l.get("id", "???")
+            entry = f"- [{lid}] {rule}"
+            if why:
+                entry += f" — {why}"
+            lines.append(entry)
+        lines.append("")
+
+    return "\n".join(lines).strip()
+
+
+def get_index_summary(tier_dir):
+    """Get a compressed index summary for session start.
+
+    Returns a short string like:
+    "backend(12): Auth tokens, API patterns | frontend(8): React components"
+    """
+    index = load_index(tier_dir)
+    tags = index.get("tags", {})
+    if not tags:
+        return "No learnings indexed."
+
+    parts = []
+    for name, info in sorted(tags.items()):
+        count = info.get("count", 0)
+        summary = info.get("summary", "")
+        if summary:
+            parts.append(f"{name}({count}): {summary}")
+        else:
+            parts.append(f"{name}({count})")
+
+    return " | ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Project tag seeding
+# ---------------------------------------------------------------------------
+
+def seed_tags_from_project(project_root):
+    """Scan project directory structure and create initial tag index.
+
+    Returns the created index dict.
+    """
+    if not project_root or not os.path.isdir(project_root):
+        return {"version": 1, "tags": {}}
+
+    tier_dir = os.path.join(project_root, ".claude", "learnings")
+    ensure_dir(tier_dir)
+
+    index = load_index(tier_dir)
+    index.setdefault("version", 1)
+    index.setdefault("tags", {})
+    index["project"] = os.path.basename(os.path.abspath(project_root))
+
+    # Scan for directories matching tag rules
+    detected_tags = set()
+    try:
+        entries = os.listdir(project_root)
+    except OSError:
+        entries = []
+
+    for entry in entries:
+        entry_lower = entry.lower()
+        for tag, patterns in TAG_RULES.items():
+            if tag == "patterns":
+                continue
+            for pat in patterns:
+                pat_clean = pat.rstrip("/").lower()
+                if "*" in pat_clean:
+                    continue  # Skip glob patterns for dir scanning
+                if entry_lower == pat_clean:
+                    detected_tags.add(tag)
+                    break
+
+    # Create empty tag files for detected tags
+    for tag in sorted(detected_tags):
+        tag_file_name = f"{tag}.yaml"
+        tag_path = os.path.join(tier_dir, tag_file_name)
+
+        if not os.path.exists(tag_path):
+            tag_data = {
+                "tag": tag,
+                "auto": True,
+                "learnings": [],
+            }
+            _write_file(tag_path, tag_data)
+
+        update_index_tag(index, tag, tag_file_name, 0, "")
+
+    save_index(tier_dir, index)
+    return index
+
+
+# ---------------------------------------------------------------------------
+# Convenience: init a tier directory
+# ---------------------------------------------------------------------------
+
+def init_tier(tier_dir, project_name=None):
+    """Initialize a fresh tier directory with index.yaml."""
+    ensure_dir(tier_dir)
+    index = load_index(tier_dir)
+    if not index:
+        index = {
+            "version": 1,
+            "tags": {},
+            "last_updated": datetime.utcnow().strftime("%Y-%m-%d"),
+        }
+        if project_name:
+            index["project"] = project_name
+        save_index(tier_dir, index)
+    return index

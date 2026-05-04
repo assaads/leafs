@@ -1,0 +1,6 @@
+{
+  "name": "leafs",
+  "version": "1.0.0",
+  "description": "Tag-indexed auto-learning system for Claude Code — captures corrections, stores in YAML, retrieves contextually",
+  "hooks": ["hooks/hooks.json"]
+}
