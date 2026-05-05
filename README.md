@@ -1,6 +1,6 @@
 # LeaFS — Auto-Learning System for Claude Code
 
-Tag-indexed automatic learning system that captures corrections, preferences, and patterns from Claude Code sessions and retrieves them contextually. Also suggests propagating fixes across your codebase.
+Tag-indexed automatic learning system that captures corrections, preferences, and patterns from Claude Code sessions and retrieves them contextually. Auto-captures from bug fixes and code reviews. Suggests propagating fixes across your codebase.
 
 **Works alongside** existing learning systems (claude-reflect, ACE, auto-memory) — no conflicts.
 
@@ -71,13 +71,19 @@ Capture (Hooks) → Storage (Tag-Indexed YAML) → Retrieval (SessionStart Hook)
 ```
 
 1. **Capture** — Detects corrections, preferences, and explicit "remember:" markers from your messages
-2. **Consolidate** — Merges captured learnings into tag-indexed YAML files with automatic deduplication
-3. **Retrieve** — On session start, loads only relevant learnings based on your current task context
-4. **Propagate** — After code edits, scans for similar patterns elsewhere and suggests applying the same change
+2. **Bug Capture** — Auto-detects bug fixes from Edit/Write diffs (fix keywords, null checks, guard-too-strict patterns)
+3. **Review Capture** — Auto-extracts findings from code review tools (DeepSeek, code-review MCP)
+4. **Consolidate** — Merges captured learnings into tag-indexed YAML files with automatic deduplication
+5. **Refinement** — Detects when existing learnings fail to prevent a recurrence and refines them
+6. **Retrieve** — On session start, loads only relevant learnings based on your current task context
+7. **Propagate** — After code edits, scans for similar patterns elsewhere and suggests applying the same change
 
 ## Features
 
 - **Fully automatic** — no manual `/reflect` or approval step needed
+- **Bug fix capture** — detects bug fixes from Edit/Write tool calls automatically
+- **Code review capture** — extracts findings from DeepSeek and code-review MCP tools
+- **Refinement loop** — when a bug recurs despite an existing learning, refines the rule and boosts confidence
 - **Tag-indexed** — learnings grouped by topic (backend, frontend, auth, testing, etc.)
 - **Contextual retrieval** — only loads learnings relevant to your current task
 - **Two-tier storage** — global learnings (`~/.claude/learnings/`) + project learnings (`.claude/learnings/`)
@@ -89,6 +95,7 @@ Capture (Hooks) → Storage (Tag-Indexed YAML) → Retrieval (SessionStart Hook)
 - **Decay** — old low-confidence unreinforced learnings auto-archived
 - **On/off toggle** — propagation can be disabled via config file
 - **Zero dependencies** — Python stdlib only, no pip installs
+- **Test suite** — 45 unit tests, runnable via `python3 -m pytest tests/`
 
 ## What Gets Captured
 
@@ -97,10 +104,16 @@ Capture (Hooks) → Storage (Tag-Indexed YAML) → Retrieval (SessionStart Hook)
 | Explicit | "remember: always use parameterized queries" | preference | 95% |
 | Explicit | "note: the auth middleware checks session tokens" | preference | 90% |
 | Correction | "no don't use that approach, use useMemo instead" | preference | 85% |
-| Correction | "that's wrong, the token check should use <= not <" | bugfix | 80% |
+| Correction | "I'd rather use Playwright for browser testing" | preference | 80% |
+| Correction | "that's not right, the endpoint should return 200" | preference | 80% |
 | Positive | "yes exactly, that's right" | reinforcement | 85% |
-| Positive | "good catch" | reinforcement | 80% |
-| Bug | "the bug in routes.py is wrong, fix it" | bugfix | 70% |
+| Positive | "that's exactly what I need" | reinforcement | 85% |
+| Positive | "looks good to me" | reinforcement | 65% |
+| Positive | "shipped it" | reinforcement | 75% |
+| Bug text | "the bug in routes.py is wrong, fix it" | bugfix | 70% |
+| Bug fix edit | Edit with "fix", "null check", "off-by-one" in diff | bugfix | 85% |
+| Guard fix edit | Edit replacing `raise 403` with graceful handling | bugfix | 70% |
+| Code review | DeepSeek/code-review tool finding with "bug" or "issue" | bugfix | 75% |
 
 Questions (messages with `?`) are excluded to avoid false positives.
 
@@ -108,9 +121,11 @@ Questions (messages with `?`) are excluded to avoid false positives.
 
 | Event | Script | Purpose |
 |-------|--------|---------|
-| `UserPromptSubmit` | `capture.py` | Detect corrections and preferences in user messages |
+| `UserPromptSubmit` | `capture.py` | Detect corrections, preferences in user messages |
 | `PostToolUse` | `consolidate.py` | Merge pending learnings into tag files |
-| `PostToolUse` (Edit) | `propagate.py` | Scan for similar patterns and suggest propagation |
+| `PostToolUse` (Edit/Write) | `propagate.py` | Scan for similar patterns and suggest propagation |
+| `PostToolUse` (Edit/Write) | `bug_capture.py` | Auto-capture bug fixes from code diffs |
+| `PostToolUse` (review tools) | `review_capture.py` | Auto-capture findings from code reviews |
 | `SessionStart` | `retrieve.py` | Load relevant learnings into context |
 
 ## Storage Structure
@@ -185,12 +200,20 @@ New tags auto-created when 2+ learnings share a pattern that doesn't fit existin
 hooks/
   hooks.json                   # Hook registrations
 scripts/
-  capture.py                   # Detection + staging
-  consolidate.py               # Merge + dedup + decay
+  capture.py                   # Text-based detection + staging
+  bug_capture.py               # Auto-capture from bug fix diffs
+  review_capture.py            # Auto-capture from code review feedback
+  consolidate.py               # Merge + dedup + decay + refinement
   propagate.py                 # Pattern propagation scanner
   retrieve.py                  # Context injection
   lib/
-    storage.py                 # Core storage operations
+    storage.py                 # Core storage: tags, dedup, refinement check
+tests/
+  test_bug_capture.py          # Bug capture tests (9)
+  test_review_capture.py       # Review capture tests (9)
+  test_capture_patterns.py     # Enhanced pattern tests (12)
+  test_storage_refinement.py   # Refinement check tests (6)
+  test_hooks_registration.py   # Hook wiring tests (9)
 ```
 
 ## License

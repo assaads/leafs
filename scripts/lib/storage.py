@@ -33,6 +33,9 @@ TAG_RULES = {
 
 def global_learnings_dir():
     """Return ~/.claude/learnings/ — the global tier directory."""
+    env_dir = os.environ.get("LEAFS_LEARNINGS_DIR")
+    if env_dir:
+        return env_dir
     return os.path.join(os.path.expanduser("~"), ".claude", "learnings")
 
 
@@ -239,6 +242,92 @@ def find_similar(learnings, rule, threshold=0.8):
         return (best_idx, best_sim)
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Refinement check
+# ---------------------------------------------------------------------------
+
+def refinement_check(tier_dir, rule, why, threshold=0.6):
+    """Check if a similar learning exists and whether it needs refinement.
+
+    Searches all tag files and pending at a lower threshold than dedup.
+    Returns None if no similar learning found.
+    Returns ("refine", existing_learning) if similar but insufficient.
+    Returns ("skip", existing_learning) if existing rule would have prevented.
+    """
+    from datetime import datetime, timezone
+
+    all_learnings = []
+    tag_data_cache = {}  # tag_file -> tag_data (avoid TOCTOU re-load)
+
+    # Collect from tag files
+    index = load_index(tier_dir)
+    for tag_info in index.get("tags", {}).values():
+        tag_file = tag_info.get("file", "")
+        if tag_file:
+            tag_data = load_tag_file(tier_dir, tag_file)
+            tag_data_cache[tag_file] = tag_data
+            for i, learning in enumerate(tag_data.get("learnings", [])):
+                all_learnings.append(("tag", tag_file, learning, i))
+
+    # Collect from pending
+    pending = load_pending(tier_dir)
+    for i, learning in enumerate(pending):
+        all_learnings.append(("pending", None, learning, i))
+
+    if not all_learnings:
+        return None
+
+    # Find similar at lower threshold
+    rules_only = [l[2] for l in all_learnings]
+    similar = find_similar(rules_only, rule, threshold=threshold)
+
+    if similar is None:
+        return None
+
+    idx, sim_score = similar
+    source, tag_file, existing, entry_idx = all_learnings[idx]
+
+    # Check if existing rule would have prevented the current issue
+    existing_words = _word_set(existing.get("rule", ""))
+    new_context_words = _word_set(why + " " + rule)
+
+    overlap = len(existing_words & new_context_words)
+    coverage = overlap / len(existing_words) if existing_words else 0
+
+    if coverage >= 0.5:
+        # Same concept area — existing rule should have caught this but didn't
+        old_conf = existing.get("confidence", 0.5)
+        existing["confidence"] = min(1.0, old_conf + 0.10)
+        old_why = existing.get("why", "")
+        # Cap why field growth — keep last refinement only
+        refined_marker = " [Refined:"
+        if refined_marker in old_why:
+            base_why = old_why[:old_why.index(refined_marker)]
+        else:
+            base_why = old_why
+        existing["why"] = base_why + f" [Refined: bug recurred despite learning — {why}]"
+        existing["last_used"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        existing["reinforced"] = existing.get("reinforced", 0) + 1
+
+        if len(rule) > len(existing.get("rule", "")):
+            existing["rule"] = rule
+
+        # Save back using cached tag_data (no re-load)
+        if source == "tag" and tag_file:
+            td = tag_data_cache[tag_file]
+            if 0 <= entry_idx < len(td.get("learnings", [])):
+                td["learnings"][entry_idx] = existing
+            save_tag_file(tier_dir, td)
+        elif source == "pending":
+            if 0 <= entry_idx < len(pending):
+                pending[entry_idx] = existing
+            save_pending(tier_dir, pending)
+
+        return ("refine", existing)
+    else:
+        return ("skip", existing)
 
 
 # ---------------------------------------------------------------------------

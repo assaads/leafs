@@ -47,6 +47,11 @@ CORRECTION_PATTERNS = [
     (re.compile(r"\bincorrect(?:ly)?\b", re.I), 0.65),
     (re.compile(r"\bdoesn'?t (?:work|match|belong)\b", re.I), 0.70),
     (re.compile(r"\bbut it (?:should|needs)\b|\bi want\b", re.I), 0.70),
+    (re.compile(r"\bI want (?:you |it )?to\b", re.I), 0.70),
+    (re.compile(r"\bcan you (?:please )?(?:use|try|switch to)\b", re.I), 0.70),
+    (re.compile(r"\bmake it\b.{0,15}\binstead\b", re.I), 0.75),
+    (re.compile(r"\bI'?d (?:rather|prefer)\b", re.I), 0.80),
+    (re.compile(r"\bthat'?s not (?:right|correct|what I wanted)\b", re.I), 0.80),
 ]
 
 POSITIVE_PATTERNS = [
@@ -56,6 +61,9 @@ POSITIVE_PATTERNS = [
     (re.compile(r"\b(?:that|this) is (?:right|correct|good)\b", re.I), 0.75),
     (re.compile(r"\b(?:that|this) was (?:right|correct|good)\b", re.I), 0.75),
     (re.compile(r"\bgood (?:catch|find)\b", re.I), 0.80),
+    (re.compile(r"\b(?:that'?s|that is|this is) (?:exactly|just) (?:right|what I (?:need|wanted))\b", re.I), 0.85),
+    (re.compile(r"\blooks? good\b", re.I), 0.65),
+    (re.compile(r"\b(?:shipped?|merged?)\b", re.I), 0.75),
 ]
 
 EXPLICIT_PATTERNS = [
