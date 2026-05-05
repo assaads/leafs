@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-LeaFS — Capture Hook: detect corrections, positive feedback, and explicit markers.
+LeaFS — Capture Hook: detect corrections, preferences, and explicit markers.
 
 Reads JSON from stdin, extracts the user prompt, detects learning patterns,
-and writes them to _pending.yaml in the appropriate tier.
+distills them into actionable rules with scope granularity, and writes to
+pending.yaml in the appropriate tier.
 
 Never crashes — all code wrapped in try/except, exits 0.
 """
@@ -15,7 +16,7 @@ import sys
 import time
 
 # ---------------------------------------------------------------------------
-# Bootstrap: add script dir to path so lib.storage is importable
+# Bootstrap
 # ---------------------------------------------------------------------------
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib.storage import (
@@ -32,7 +33,6 @@ from lib.storage import (
 # Pattern definitions
 # ---------------------------------------------------------------------------
 
-# (compiled_regex, confidence)
 CORRECTION_PATTERNS = [
     (re.compile(r"\bno\b.{0,10}\b(?:don'?t|wrong|not|should|meant)\b", re.I), 0.85),
     (re.compile(r"\bnot like that\b|\bnot what i\b|\bnot how it\b", re.I), 0.80),
@@ -70,8 +70,158 @@ EXCLUDE_PATTERNS = [
 ]
 
 FILE_PATH_RE = re.compile(
-    r"(?:[\w./-]+\.(?:py|ts|tsx|js|yaml|json|md|sql))"
+    r'(?:^|[\s"\'])'
+    r'((?:[\w.-]+/)*[\w.-]+\.(?:py|ts|tsx|js|jsx|yaml|yml|json|md|sql|toml|css|html))'
+    r'(?::?\d+)?'
+    r'(?:[\s"\']|$)'
 )
+
+# ---------------------------------------------------------------------------
+# Rule extraction — distill raw correction into actionable rule
+# ---------------------------------------------------------------------------
+
+RULE_EXTRACTORS = [
+    # "no don't use X, use Y" → "Use Y instead of X"
+    (re.compile(
+        r"(?:no|don'?t|stop)\s+(?:use|using|do|doing|write|writing|add|adding)\s+(.+?),\s*(?:use|try|do|write|put)\s+(.+)",
+        re.I
+    ), lambda m: f"Use {m.group(2).strip()} instead of {m.group(1).strip()}"),
+
+    # "instead of X, do Y" → "Do Y instead of X"
+    (re.compile(
+        r"instead of\s+(.+?),?\s*(?:use|do|try|write|put)\s+(.+)",
+        re.I
+    ), lambda m: f"Use {m.group(2).strip()} instead of {m.group(1).strip()}"),
+
+    # "X should be/use Y" → "X should be/use Y"
+    (re.compile(
+        r"(?:that|this|it)\s+(?:should|must|needs?\s+to)\s+(?:be|use|have|return)\s+(.+)",
+        re.I
+    ), lambda m: f"Should {m.group(1).strip()}"),
+
+    # "remember: X" → "X"
+    (re.compile(
+        r"(?:remember|note|for\s+(?:next\s+time|future))\s*:\s*(.+)",
+        re.I
+    ), lambda m: m.group(1).strip()),
+
+    # "I meant X" / "I wanted X" → "Use X"
+    (re.compile(
+        r"i\s+(?:meant|wanted|expected)\s+(.+?)(?:\s+not\b|\s*$)",
+        re.I
+    ), lambda m: f"Use {m.group(1).strip()}"),
+
+    # "the bug/problem/issue is/was X" → "Fix: X"
+    (re.compile(
+        r"the\s+(?:bug|issue|problem)\s+(?:is|was)\s+(.+)",
+        re.I
+    ), lambda m: f"Known issue: {m.group(1).strip()}"),
+
+    # "don't X" → "Don't X"
+    (re.compile(
+        r"don'?t\s+(?:do|use|write|add|create|put)\s+(.+)",
+        re.I
+    ), lambda m: f"Don't {m.group(1).strip()}"),
+
+    # "keep doing X" → "Continue doing X"
+    (re.compile(
+        r"keep\s+(doing|that up)\b(.*)",
+        re.I
+    ), lambda m: f"Continue {m.group(1).strip()}" + (f" {m.group(2).strip()}" if m.group(2).strip() else "")),
+]
+
+
+def extract_rule(text):
+    """Distill raw user text into an actionable rule.
+
+    Returns (rule, raw_context) where rule is the actionable statement
+    and raw_context is the original text for reference.
+    """
+    cleaned = " ".join(text.strip().split())
+
+    for pattern, formatter in RULE_EXTRACTORS:
+        match = pattern.search(cleaned)
+        if match:
+            try:
+                rule = formatter(match)
+                if rule and len(rule) > 5:
+                    return rule, cleaned
+            except (IndexError, AttributeError):
+                continue
+
+    # Fallback: use cleaned text as-is (better than raw)
+    return cleaned, cleaned
+
+# ---------------------------------------------------------------------------
+# Learning type classification
+# ---------------------------------------------------------------------------
+
+def classify_learning(text, category):
+    """Classify what TYPE of learning this is.
+
+    Returns one of: "preference", "bugfix", "pattern", "reinforcement"
+    """
+    text_lower = text.lower()
+
+    if category == "positive":
+        return "reinforcement"
+
+    # Bug-related keywords
+    bug_keywords = ["bug", "error", "fix", "crash", "fail", "broken", "issue", "problem",
+                    "traceback", "exception", "doesn't work", "not working", "wrong"]
+    if any(kw in text_lower for kw in bug_keywords):
+        return "bugfix"
+
+    # Preference keywords — user expressing how they want things done
+    pref_keywords = ["should", "must", "i want", "i prefer", "don't use", "don't do",
+                     "instead of", "use x instead", "always use", "never use", "i like",
+                     "i'd rather", "keep doing", "stop doing", "i meant", "i wanted",
+                     "don't use", "use the"]
+    if any(kw in text_lower for kw in pref_keywords):
+        return "preference"
+
+    return "pattern"
+
+# ---------------------------------------------------------------------------
+# Scope detail extraction
+# ---------------------------------------------------------------------------
+
+def detect_scope_detail(text, file_paths, project_root=None):
+    """Determine granular scope — project-wide, specific module, or specific file.
+
+    Returns scope_detail string like:
+    - "project-wide" — no specific file/module mentioned
+    - "backend/auth" — specific module/directory
+    - "backend/app/api/routes.py" — specific file
+    - "global" — applies across all projects
+    """
+    scope = detect_scope(text, project_root)
+
+    if scope == "global":
+        return "global"
+
+    # If specific file mentioned, scope to that file
+    if file_paths:
+        primary = file_paths[0]
+        # Extract module from file path (e.g., "backend/app/api/routes.py" → "backend/app/api")
+        parts = primary.rsplit("/", 1)
+        if len(parts) == 2 and "/" in parts[0]:
+            module = parts[0]
+            return f"{module} ({os.path.basename(primary)})"
+        return primary
+
+    # Try to extract module from text
+    text_lower = text.lower()
+    module_indicators = [
+        "auth", "api", "database", "frontend", "backend", "models",
+        "views", "routes", "components", "hooks", "services", "utils",
+        "middleware", "config", "tests", "migrations", "templates",
+    ]
+    for mod in module_indicators:
+        if re.search(rf"\b{mod}\b", text_lower):
+            return mod
+
+    return "project-wide"
 
 # ---------------------------------------------------------------------------
 # Debounce
@@ -85,7 +235,6 @@ def _debounce_file():
 
 
 def _check_debounce():
-    """Return True if we should skip (too soon)."""
     try:
         marker = _debounce_file()
         if os.path.exists(marker):
@@ -99,7 +248,6 @@ def _check_debounce():
 
 
 def _stamp_debounce():
-    """Write current timestamp."""
     try:
         marker = _debounce_file()
         ensure_dir(os.path.dirname(marker))
@@ -108,13 +256,11 @@ def _stamp_debounce():
     except OSError:
         pass
 
-
 # ---------------------------------------------------------------------------
 # Detection
 # ---------------------------------------------------------------------------
 
 def _is_excluded(text):
-    """Return True if text matches exclude patterns (questions, etc.)."""
     for pat in EXCLUDE_PATTERNS:
         if pat.search(text):
             return True
@@ -122,7 +268,6 @@ def _is_excluded(text):
 
 
 def _extract_file_paths(text):
-    """Return list of file paths found in text."""
     return FILE_PATH_RE.findall(text)
 
 
@@ -130,35 +275,27 @@ def detect(text):
     """Analyze text for learning patterns.
 
     Returns (category, confidence, matched_text) or None.
-    category: "explicit" | "correction" | "positive"
     """
     text = text.strip()
     if not text or _is_excluded(text):
         return None
 
-    # Check explicit first (highest confidence)
     for pat, conf in EXPLICIT_PATTERNS:
-        m = pat.search(text)
-        if m:
+        if pat.search(text):
             return ("explicit", conf, text)
 
-    # Check corrections
     best_corr = None
     for pat, conf in CORRECTION_PATTERNS:
-        m = pat.search(text)
-        if m:
+        if pat.search(text):
             if best_corr is None or conf > best_corr[1]:
                 best_corr = ("correction", conf, text)
 
-    # Check positive
     best_pos = None
     for pat, conf in POSITIVE_PATTERNS:
-        m = pat.search(text)
-        if m:
+        if pat.search(text):
             if best_pos is None or conf > best_pos[1]:
                 best_pos = ("positive", conf, text)
 
-    # Prefer correction over positive if both match
     if best_corr and best_pos:
         return best_corr if best_corr[1] >= best_pos[1] else best_pos
     if best_corr:
@@ -168,13 +305,11 @@ def detect(text):
 
     return None
 
-
 # ---------------------------------------------------------------------------
 # Learning persistence
 # ---------------------------------------------------------------------------
 
 def _format_preview(text, max_len=60):
-    """Short preview for the feedback line."""
     clean = " ".join(text.split())
     if len(clean) > max_len:
         return clean[:max_len - 3] + "..."
@@ -182,23 +317,30 @@ def _format_preview(text, max_len=60):
 
 
 def _write_learning(category, confidence, text, file_paths):
-    """Write the detected learning to _pending.yaml."""
+    """Write the detected learning to pending.yaml."""
     from datetime import datetime, timezone
 
-    # Determine scope
     cwd = os.environ.get("PWD", "")
     scope = detect_scope(text, project_root=cwd if cwd else None)
 
     if scope == "project" and cwd:
         tier_dir = project_learnings_dir(cwd)
         if tier_dir is None:
-            # Project learnings dir doesn't exist yet — fall back to global
             tier_dir = global_learnings_dir()
             scope = "global"
     else:
         tier_dir = global_learnings_dir()
 
     ensure_dir(tier_dir)
+
+    # Extract actionable rule from raw text
+    rule, raw_context = extract_rule(text)
+
+    # Classify learning type
+    learning_type = classify_learning(text, category)
+
+    # Detect granular scope
+    scope_detail = detect_scope_detail(text, file_paths, cwd if cwd else None)
 
     # Detect tags
     tags = detect_tags(file_paths=file_paths or None, text=text)
@@ -209,13 +351,17 @@ def _write_learning(category, confidence, text, file_paths):
     # Build learning entry
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     learning = {
-        "rule": text.strip(),
-        "category": category,
-        "confidence": confidence,
+        "rule": rule,
+        "why": "",
+        "type": learning_type,
         "tags": tags,
+        "scope": scope,
+        "scope_detail": scope_detail,
+        "confidence": round(confidence, 2),
         "created": now,
         "last_used": now,
         "reinforced": 0,
+        "raw_context": raw_context,
     }
 
     if file_paths:
@@ -226,14 +372,12 @@ def _write_learning(category, confidence, text, file_paths):
 
     return tier_dir
 
-
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 def main():
     try:
-        # Read JSON from stdin
         raw = sys.stdin.read()
         if not raw.strip():
             return
@@ -243,38 +387,31 @@ def main():
         except json.JSONDecodeError:
             return
 
-        # Extract the user's prompt/message
         prompt = data.get("prompt") or data.get("message") or ""
         if not prompt:
             return
 
-        # Debounce check
         if _check_debounce():
             return
 
-        # Detect patterns
         result = detect(prompt)
         if result is None:
             return
 
         category, confidence, matched_text = result
 
-        # Extract file paths from text
         file_paths = _extract_file_paths(prompt)
 
-        # Stamp debounce
         _stamp_debounce()
 
-        # Write to pending
-        _write_learning(category, confidence, matched_text, file_paths)
+        tier_dir = _write_learning(category, confidence, matched_text, file_paths)
 
-        # Output feedback line
+        # Quick preview of extracted rule
+        rule_preview = _format_preview(matched_text)
         pct = int(confidence * 100)
-        preview = _format_preview(matched_text)
-        print(f"LeaFS captured ({category}, {pct}%): {preview}")
+        print(f"LeaFS captured ({category}, {pct}%): {rule_preview}")
 
     except Exception:
-        # Never crash
         pass
 
 

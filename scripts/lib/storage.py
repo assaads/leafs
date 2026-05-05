@@ -554,7 +554,26 @@ def get_learnings_for_context(tier_dir, relevant_tags=None):
             why = l.get("why", "")
             conf = l.get("confidence", 0)
             lid = l.get("id", "???")
+            ltype = l.get("type", "")
+            scope_detail = l.get("scope_detail", "")
+
             entry = f"- [{lid}] {rule}"
+
+            # Add type badge if available
+            if ltype:
+                type_labels = {
+                    "preference": "pref",
+                    "bugfix": "fix",
+                    "pattern": "pattern",
+                    "reinforcement": "ok",
+                }
+                badge = type_labels.get(ltype, ltype)
+                entry = f"- [{lid}|{badge}] {rule}"
+
+            # Add scope if specific (skip project-wide/global to save space)
+            if scope_detail and scope_detail not in ("project-wide", "global"):
+                entry += f" (scope: {scope_detail})"
+
             if why:
                 entry += f" — {why}"
             lines.append(entry)
