@@ -1,0 +1,13 @@
+{
+  "name": "leafs-marketplace",
+  "owner": {
+    "name": "Assaad Salloum"
+  },
+  "plugins": [
+    {
+      "name": "leafs",
+      "source": "./",
+      "description": "Tag-indexed auto-learning system for Claude Code — captures corrections, preferences, and patterns, then retrieves them contextually"
+    }
+  ]
+}
