@@ -6,17 +6,21 @@ Tag-indexed automatic learning system that captures corrections, preferences, an
 
 ## Quick Install
 
-### Option 1: One-command marketplace add
+### Option 1: Marketplace install (recommended)
 
-```bash
-claude plugin marketplace add assaads/leafs
+Run these two commands inside Claude Code:
+
+```
+/plugin marketplace add assaads/leafs
 ```
 
-Then enable:
+Then:
 
 ```
 /plugin install leafs@leafs-marketplace
 ```
+
+Restart Claude Code. Done.
 
 ### Option 2: Manual settings.json
 

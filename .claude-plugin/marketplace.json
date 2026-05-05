@@ -7,7 +7,7 @@
     {
       "name": "leafs",
       "source": "./",
-      "description": "Tag-indexed auto-learning system for Claude Code — captures corrections, preferences, and patterns, then retrieves them contextually"
+      "description": "Tag-indexed auto-learning system for Claude Code — auto-captures corrections, bug fixes, code reviews, and preferences"
     }
   ]
 }
