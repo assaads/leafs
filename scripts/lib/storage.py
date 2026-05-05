@@ -682,3 +682,41 @@ def init_tier(tier_dir, project_name=None):
             index["project"] = project_name
         save_index(tier_dir, index)
     return index
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+CONFIG_DEFAULTS = {
+    "propagation_enabled": True,
+    "throttle_seconds": 30,
+    "max_suggestions": 10,
+    "min_old_string_length": 5,
+    "scan_timeout_seconds": 5,
+    "exclude_dirs": [
+        "node_modules", ".git", ".venv", "__pycache__",
+        "vendor", "dist", "build", ".next", ".claude",
+    ],
+}
+
+
+def load_config():
+    """Load leafs-config.yaml. Returns dict with defaults for missing keys."""
+    config_path = os.path.join(
+        os.path.expanduser("~"), ".claude", "learnings", "leafs-config.yaml"
+    )
+    data = _read_file(config_path)
+    merged = dict(CONFIG_DEFAULTS)
+    if data:
+        for k, v in data.items():
+            merged[k] = v
+    return merged
+
+
+def save_config(config):
+    """Save config to leafs-config.yaml."""
+    config_path = os.path.join(
+        os.path.expanduser("~"), ".claude", "learnings", "leafs-config.yaml"
+    )
+    _write_file(config_path, config)
