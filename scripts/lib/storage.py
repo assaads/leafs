@@ -47,6 +47,377 @@ def project_learnings_dir(project_root=None):
     return d if os.path.isdir(d) else None
 
 
+# ---------------------------------------------------------------------------
+# Three-tier scope system
+# ---------------------------------------------------------------------------
+
+# Constant indicating local scope storage should be gitignored
+LOCAL_SCOPE_GITIGNORED = True
+
+
+def user_scope_dir():
+    """Return ~/.claude/learnings/ — user scope storage path.
+
+    User scope is for personal cross-project preferences and habits.
+    """
+    return global_learnings_dir()
+
+
+def project_scope_dir(project_root):
+    """Return <project>/.claude/learnings/ — project scope storage path.
+
+    Project scope is for repo-shared learnings.
+
+    Args:
+        project_root: Path to project root directory
+
+    Returns:
+        Path to project learnings directory, or None if no project_root
+    """
+    if project_root is None:
+        return None
+    d = os.path.join(project_root, ".claude", "learnings")
+    return d
+
+
+def local_scope_dir(project_root):
+    """Return <project>/.claude/learnings-local/ — local scope storage path.
+
+    Local scope is for personal project-specific notes that should be gitignored.
+
+    Args:
+        project_root: Path to project root directory
+
+    Returns:
+        Path to local learnings directory, or None if no project_root
+    """
+    if project_root is None:
+        return None
+    d = os.path.join(project_root, ".claude", "learnings-local")
+    return d
+
+
+def classify_scope(text, project_root=None):
+    """Classify learning scope as user, project, or local.
+
+    Args:
+        text: Learning text to analyze
+        project_root: Optional project root path for context
+
+    Returns:
+        One of: "user", "project", "local"
+    """
+    if not text:
+        return "user" if project_root is None else "project"
+
+    text_lower = text.lower()
+
+    # Local scope indicators (environment-specific, personal machine issues)
+    local_signals = [
+        "my machine",
+        "my laptop",
+        "on my",
+        "local environment",
+        "local docker",
+        "local daemon",
+        "terraform lock issue",
+    ]
+    for signal in local_signals:
+        if signal in text_lower:
+            return "local"
+
+    # User scope indicators (cross-project preferences)
+    user_signals = [
+        "i prefer",
+        "i always use",
+        "in all my projects",
+        "my preference",
+    ]
+    for signal in user_signals:
+        if signal in text_lower:
+            return "user"
+
+    # Project scope indicators (project-specific patterns)
+    if project_root:
+        project_name = os.path.basename(os.path.abspath(project_root)).lower()
+        project_signals = [
+            "this project",
+            "our project",
+            project_name,
+        ]
+        for signal in project_signals:
+            if signal in text_lower:
+                return "project"
+        # Default to project when project_root exists
+        return "project"
+
+    # Default to user when no project context
+    return "user"
+
+
+def resolve_storage_path(scope, project_root=None):
+    """Resolve storage path based on scope.
+
+    Args:
+        scope: One of "user", "project", "local"
+        project_root: Optional project root path
+
+    Returns:
+        Storage directory path, or None if scope cannot be resolved
+    """
+    if scope == "user":
+        return user_scope_dir()
+    elif scope == "project":
+        return project_scope_dir(project_root)
+    elif scope == "local":
+        return local_scope_dir(project_root)
+    else:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Schema constants and normalization (v3 extended learning model)
+# ---------------------------------------------------------------------------
+
+# Valid learning type values
+LEARNING_TYPE_VALUES = [
+    "preference",
+    "bugfix",
+    "pattern",
+    "reinforcement",
+    "decision",
+    "workaround",
+]
+
+# Valid scope values
+SCOPE_VALUES = ["user", "project", "local"]
+
+# Valid promotion state values
+PROMOTION_STATE_VALUES = [
+    "none",
+    "pending",
+    "promoted_to_markdown",
+    "promoted_to_agent_memory",
+]
+
+# Valid source event values
+SOURCE_EVENT_VALUES = [
+    "user_prompt",
+    "post_tool_use",
+    "review_capture",
+    "bug_capture",
+    "refinement",
+]
+
+
+def normalize_learning(learning):
+    """Normalize a v2/v2.0 learning to v3 schema.
+
+    Converts old field names to new ones and adds default values
+    for new v3 fields.
+
+    Args:
+        learning: Existing learning dict (v2 format)
+
+    Returns:
+        Normalized learning dict with all v3 fields
+    """
+    normalized = dict(learning)  # Copy to avoid mutating original
+
+    # Convert scope: "global" → "user"
+    if normalized.get("scope") == "global":
+        normalized["scope"] = "user"
+
+    # Convert tags to domains (keep both for backward compat)
+    if "tags" in normalized and "domains" not in normalized:
+        normalized["domains"] = normalized.get("tags", []).copy()
+
+    # Convert "created" to "created_at" (ISO format with time)
+    if "created" in normalized and "created_at" not in normalized:
+        created_str = normalized.get("created", "")
+        try:
+            # Parse date only format
+            dt = datetime.strptime(created_str, "%Y-%m-%d")
+            normalized["created_at"] = dt.strftime("%Y-%m-%dT00:00:00Z")
+        except (ValueError, TypeError):
+            # If already ISO or invalid, keep as-is or default
+            normalized["created_at"] = created_str or datetime.utcnow().strftime("%Y-%m-%dT00:00:00Z")
+
+    # Convert "last_used" to "last_seen_at"
+    if "last_used" in normalized and "last_seen_at" not in normalized:
+        normalized["last_seen_at"] = normalized.pop("last_used")
+
+    # Convert "reinforced" to "recurrence_count"
+    if "reinforced" in normalized and "recurrence_count" not in normalized:
+        normalized["recurrence_count"] = normalized.pop("reinforced")
+
+    # Add new v3 fields with defaults
+    normalized.setdefault("domains", normalized.get("tags", []))
+    normalized.setdefault("type", "preference")  # Default type
+    normalized.setdefault("scope_detail", "")
+    normalized.setdefault("evidence", [])
+    normalized.setdefault("raw_context", normalized.get("why", ""))
+    normalized.setdefault("created_at", datetime.utcnow().strftime("%Y-%m-%dT00:00:00Z"))
+    normalized.setdefault("last_seen_at", datetime.utcnow().strftime("%Y-%m-%dT00:00:00Z"))
+    normalized.setdefault("recurrence_count", 0)
+    normalized.setdefault("source_event", "user_prompt")
+    normalized.setdefault("source_files", [])
+    normalized.setdefault("agent_targets", [])
+    normalized.setdefault("promotion_state", "none")
+    normalized.setdefault("promotion_targets", [])
+    normalized.setdefault("archived", False)
+    normalized.setdefault("secret_redacted", False)
+
+    # Ensure scope is valid
+    if normalized.get("scope") not in SCOPE_VALUES:
+        normalized["scope"] = "user"
+
+    return normalized
+
+
+def migrate_v2_to_v3_learning(learning):
+    """Migrate a v2 learning record to v3 format.
+
+    This is a specific migration helper that handles the v2→v3 transition.
+    Use this for data migration scripts.
+
+    Args:
+        learning: v2 learning dict
+
+    Returns:
+        v3 learning dict
+    """
+    return normalize_learning(learning)
+
+
+def extend_schema_with_defaults(learning):
+    """Extend a partial learning record with default values.
+
+    Use this when creating new learnings to ensure all fields exist.
+
+    Args:
+        learning: Partial learning dict
+
+    Returns:
+        Learning dict with all v3 fields populated
+    """
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    extended = {
+        "id": learning.get("id"),
+        "rule": learning.get("rule", ""),
+        "type": learning.get("type", "preference"),
+        "scope": learning.get("scope", "project"),
+        "scope_detail": learning.get("scope_detail", ""),
+        "domains": learning.get("domains", learning.get("tags", [])),
+        "tags": learning.get("tags", learning.get("domains", [])),  # Keep both
+        "confidence": learning.get("confidence", 0.5),
+        "evidence": learning.get("evidence", []),
+        "raw_context": learning.get("raw_context", learning.get("why", "")),
+        "why": learning.get("why", ""),
+        "created_at": learning.get("created_at", now),
+        "last_seen_at": learning.get("last_seen_at", now),
+        "recurrence_count": learning.get("recurrence_count", 0),
+        "source_event": learning.get("source_event", "user_prompt"),
+        "source_files": learning.get("source_files", []),
+        "agent_targets": learning.get("agent_targets", []),
+        "promotion_state": learning.get("promotion_state", "none"),
+        "promotion_targets": learning.get("promotion_targets", []),
+        "archived": learning.get("archived", False),
+        "secret_redacted": learning.get("secret_redacted", False),
+    }
+
+    # Preserve any unknown fields
+    for k, v in learning.items():
+        if k not in extended:
+            extended[k] = v
+
+    return extended
+
+
+# ---------------------------------------------------------------------------
+# Secret redaction
+# ---------------------------------------------------------------------------
+
+# Secret patterns for redaction (regex patterns)
+SECRET_PATTERNS = [
+    r"(?i)(api[_-]?key|token|password|secret)[\"']?\s*[:=]\s*[\"']?[a-z0-9]{8,}",
+    r"(?i)bearer\s+[a-z0-9]{20,}",
+    r"(?i)sk-[a-z0-9]{20,}",  # OpenAI-style keys
+    r"(?i)ghp_[a-z0-9]{20,}",  # GitHub PATs
+    r"(?i)xoxb-[0-9]{10,}",  # Slack bot tokens
+    r"(?i)AKIA[0-9A-Z]{16,}",  # AWS access keys
+    r"(?i)ya9\.[a-z0-9]{20,}",  # Google OAuth
+]
+
+
+def redact_secrets(text, return_modified=False, is_learning=False):
+    """Redact secrets from text.
+
+    Args:
+        text: Text to redact
+        return_modified: If True, return (modified, result) tuple
+        is_learning: If True, treat input as learning dict and mark secret_redacted
+
+    Returns:
+        Redacted text, or (modified, text) tuple if return_modified=True
+    """
+    if is_learning and isinstance(text, dict):
+        # Redact secrets in learning fields
+        learning = dict(text)
+        modified = False
+
+        # Check rule field
+        rule = learning.get("rule", "")
+        redacted_rule = _redact_text(rule)
+        if redacted_rule != rule:
+            learning["rule"] = redacted_rule
+            modified = True
+
+        # Check why/raw_context fields
+        for field in ["why", "raw_context"]:
+            value = learning.get(field, "")
+            redacted_value = _redact_text(value)
+            if redacted_value != value:
+                learning[field] = redacted_value
+                modified = True
+
+        # Mark as redacted if any secrets found
+        if modified:
+            learning["secret_redacted"] = True
+
+        return learning if not return_modified else (True, learning)
+
+    # Regular text redaction
+    redacted = _redact_text(text)
+    modified = redacted != text
+
+    if return_modified:
+        return (modified, redacted)
+    return redacted
+
+
+def _redact_text(text):
+    """Internal: Apply all secret patterns to text.
+
+    Args:
+        text: Text to redact
+
+    Returns:
+        Redacted text
+    """
+    if not text:
+        return text
+
+    result = text
+    for pattern in SECRET_PATTERNS:
+        result = re.sub(pattern, "[REDACTED]", result)
+
+    return result
+
+
 def ensure_dir(path):
     """mkdir -p equivalent. Never raises."""
     try:

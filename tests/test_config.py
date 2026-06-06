@@ -1,0 +1,146 @@
+"""Tests for extended configuration model."""
+
+import pytest
+from scripts.lib.config import (
+    load_config,
+    CONFIG_DEFAULTS,
+    validate_config,
+    get_config_value,
+)
+
+
+class TestConfigDefaults:
+    """Test default configuration values."""
+
+    def test_config_defaults_contains_all_required_keys(self):
+        """Verify all required config keys have defaults."""
+        required_keys = [
+            "propagation_enabled",
+            "throttle_seconds",
+            "max_suggestions",
+            "min_old_string_length",
+            "scan_timeout_seconds",
+            "exclude_dirs",
+            # NEW v2 keys
+            "markdown_promotion_enabled",
+            "markdown_bootstrap_enabled",
+            "promotion_review_mode",
+            "promotion_confidence_threshold",
+            "promotion_recurrence_threshold",
+            "agent_memory_promotion_enabled",
+            "agent_targets",
+            "local_scope_enabled",
+            "retrieval_max_items",
+            "retrieval_max_chars",
+            "retrieval_mode",
+            "secret_redaction_enabled",
+            "secret_patterns",
+        ]
+        for key in required_keys:
+            assert key in CONFIG_DEFAULTS
+
+    def test_markdown_promotion_disabled_by_default(self):
+        """Markdown promotion should be disabled by default."""
+        assert CONFIG_DEFAULTS["markdown_promotion_enabled"] is False
+
+    def test_agent_memory_promotion_disabled_by_default(self):
+        """Agent memory promotion should be disabled by default."""
+        assert CONFIG_DEFAULTS["agent_memory_promotion_enabled"] is False
+
+    def test_promotion_confidence_threshold_default(self):
+        """Confidence threshold should default to 0.85."""
+        assert CONFIG_DEFAULTS["promotion_confidence_threshold"] == 0.85
+
+    def test_promotion_recurrence_threshold_default(self):
+        """Recurrence threshold should default to 3."""
+        assert CONFIG_DEFAULTS["promotion_recurrence_threshold"] == 3
+
+    def test_secret_redaction_enabled_by_default(self):
+        """Secret redaction should be enabled by default."""
+        assert CONFIG_DEFAULTS["secret_redaction_enabled"] is True
+
+
+class TestConfigLoading:
+    """Test configuration loading and merging."""
+
+    def test_load_config_returns_merged_config(self):
+        """Config should merge defaults with user config."""
+        config = load_config()
+        assert config is not None
+        assert isinstance(config, dict)
+
+    def test_load_config_includes_defaults(self):
+        """Loaded config should include all default keys."""
+        config = load_config()
+        for key in CONFIG_DEFAULTS:
+            assert key in config
+
+    def test_get_config_value_returns_default_for_missing(self):
+        """get_config_value should return default for missing keys."""
+        value = get_config_value("nonexistent_key", "default_value")
+        assert value == "default_value"
+
+    def test_get_config_value_returns_actual_value(self):
+        """get_config_value should return actual value when present."""
+        value = get_config_value("propagation_enabled", False)
+        assert value is True  # From defaults
+
+
+class TestConfigValidation:
+    """Test configuration validation."""
+
+    def test_validate_config_accepts_valid_config(self):
+        """Valid config should pass validation."""
+        config = CONFIG_DEFAULTS.copy()
+        errors = validate_config(config)
+        assert errors == []
+
+    def test_validate_config_rejects_invalid_threshold(self):
+        """Confidence threshold must be between 0 and 1."""
+        config = CONFIG_DEFAULTS.copy()
+        config["promotion_confidence_threshold"] = 1.5
+        errors = validate_config(config)
+        assert len(errors) > 0
+        assert any("threshold" in e.lower() for e in errors)
+
+    def test_validate_config_rejects_negative_recurrence(self):
+        """Recurrence threshold must be non-negative."""
+        config = CONFIG_DEFAULTS.copy()
+        config["promotion_recurrence_threshold"] = -1
+        errors = validate_config(config)
+        assert len(errors) > 0
+
+    def test_validate_config_rejects_invalid_review_mode(self):
+        """Review mode must be one of: auto, manual, off."""
+        config = CONFIG_DEFAULTS.copy()
+        config["promotion_review_mode"] = "invalid"
+        errors = validate_config(config)
+        assert len(errors) > 0
+
+    def test_validate_config_rejects_invalid_retrieval_mode(self):
+        """Retrieval mode must be one of: layered, simple."""
+        config = CONFIG_DEFAULTS.copy()
+        config["retrieval_mode"] = "invalid"
+        errors = validate_config(config)
+        assert len(errors) > 0
+
+
+class TestAgentTargetsConfig:
+    """Test domain-to-agent mapping configuration."""
+
+    def test_agent_targets_maps_domains_to_agents(self):
+        """Agent targets should map domains to agent names."""
+        targets = CONFIG_DEFAULTS["agent_targets"]
+        assert isinstance(targets, dict)
+        assert "backend" in targets
+        assert "docker" in targets
+
+    def test_backend_maps_to_backend_specialist(self):
+        """Backend domain should map to backend-specialist."""
+        targets = CONFIG_DEFAULTS["agent_targets"]
+        assert "backend-specialist" in targets.get("backend", [])
+
+    def test_docker_maps_to_docker_specialist(self):
+        """Docker domain should map to docker-specialist."""
+        targets = CONFIG_DEFAULTS["agent_targets"]
+        assert "docker-specialist" in targets.get("docker", [])
