@@ -135,8 +135,78 @@ LeaFS v2 transforms the plugin from a "YAML-only automatic learning system" into
   "promotion_targets": ["markdown:knowledge/backend", "agent_memory:backend-specialist"],
   "archived": false,
   "secret_redacted": false,
+
+  "metrics": {
+    "applied_count": 0,
+    "successes": 0,
+    "failures": 0,
+    "time_saved_min": 0,
+    "last_applied": null
+  },
+  "derived_from": null,
+  "lineage": [{"date": "2025-01-03", "note": "refined after recurrence"}],
+  "status": "active",
+  "superseded_by": null,
+  "provisional": false,
+  "provisional_until": null,
+  "validated": false,
+  "lesson_class": "process",
+
   "_fingerprint": "md5hash"
 }
+```
+
+### Lifecycle Fields (SIA-derived)
+
+The fields above the fingerprint adapt patterns from the **Self-Improving Agent
+(SIA)** literature to LeaFS' structured model:
+
+- **`metrics`** — explicit evaluation metrics. `applied_count` is distinct from
+  `recurrence_count`: recurrence = re-detected at capture; applied = deliberately
+  used with an outcome logged. Updated via `record_application()`.
+- **`derived_from` / `lineage[]` / `status` / `superseded_by`** — generation
+  lineage. A refined learning points at its parent; `status` transitions
+  `active → stale → deprecated → superseded`. (`scripts/lib/lifecycle.py`.)
+- **`provisional` / `provisional_until` / `validated`** — rollback grace period.
+  New learnings enter provisional for `DEFAULT_GRACE_DAYS` (7); the feedback
+  agent (`scripts/feedback.py`) clears `provisional` and sets `validated` on
+  review. The isolated validation gate in `lifecycle.py`
+  (`should_promote` / `validate_proposed`) encodes the "validate before promote"
+  rule as pure policy consumed by the feedback agent.
+- **`lesson_class`** — `harness` (workflow/skill/process change) vs `weight`
+  (tunable config parameter) vs `process` (default). Set at capture via
+  `classify_lesson_class()`.
+- **`variant_group` / `variant_outcome`** — A/B variant tracking. Competing
+  approaches are grouped (`create_variant_group`); outcomes accumulate via
+  `record_variant_outcome`; `promote_variant_winner` marks the winner
+  `validated` and superscedes losers when every variant has ≥3 applications and
+  the success-rate gap is ≥0.20.
+
+### Feedback, Stats & Variants (shipped)
+
+Beyond the field-level patterns above, three scripts operate over the tier:
+
+- **Feedback agent** (`scripts/feedback.py` → `scripts/lib/feedback.py`) — SIA
+  pattern 3. `scan_tier` is a pure read that flags stale lessons (active,
+  older than `STALE_DAYS=30`, `applied_count==0`), near-duplicate pairs
+  (Jaccard ≥ `DEDUP_THRESHOLD=0.8`), skill candidates (a fingerprint on ≥3
+  learnings), and expired-provisional learnings. `apply_scan` performs the
+  bounded mutations (`status → stale` + a lineage note); deletion is never
+  performed. The runner supports `--apply`, `--tier global|project|both`,
+  `--json`.
+- **Stats / dashboard** (`scripts/stats.py`) — SIA pattern 8. Read-only
+  `collect_stats` totals learnings by status/class, provisional/validated
+  counts, accumulated time saved, total applications, and a top-applied
+  leaderboard. Formatters emit JSON or text; the runner supports `--tier` and
+  `--json`. Never mutates, always exits 0.
+- **Variants** — `create_variant_group` / `record_variant_outcome` /
+  `promote_variant_winner` in `lifecycle.py` (SIA pattern 5), riding the
+  existing `superseded` / `validated` fields plus the new
+  `variant_group` / `variant_outcome` schema.
+
+All lifecycle fields are additive, null-safe, and backfilled by
+`normalize_learning()` / `extend_schema_with_defaults()` and the v2→v3 migration
+(`MIGRATION_VERSION = 3`).
 ```
 
 ### Directory Structure

@@ -10,6 +10,7 @@ from scripts.migrate_v2_to_v3 import (
     migrate_config,
     migrate_tier,
     is_migration_needed,
+    MIGRATION_VERSION,
 )
 
 
@@ -21,10 +22,15 @@ class TestMigrationDetection:
         index = {"tags": {"backend": {"file": "backend.yaml"}}}
         assert is_migration_needed(index) is True
 
-    def test_migration_not_needed_for_v3_index(self):
-        """V3 index (version 2+) doesn't need migration."""
-        index = {"version": 2, "tags": {}}
+    def test_migration_not_needed_for_latest_index(self):
+        """Index at the latest migration version doesn't need migration."""
+        index = {"version": MIGRATION_VERSION, "tags": {}}
         assert is_migration_needed(index) is False
+
+    def test_migration_needed_for_prior_version_index(self):
+        """An index below the latest version needs migration (lifecycle bump)."""
+        index = {"version": MIGRATION_VERSION - 1, "tags": {}}
+        assert is_migration_needed(index) is True
 
     def test_migration_needed_for_v2_learning(self):
         """V2 learning (global scope) needs migration."""
@@ -160,3 +166,8 @@ class TestIdempotency:
         migrated = migrate_learning(v3_learning)
         assert migrated.get("scope") == "user"
         assert migrated.get("domains") == ["backend"]
+        # Lifecycle fields are backfilled by normalize_learning
+        assert isinstance(migrated.get("metrics"), dict)
+        assert migrated.get("status") == "active"
+        assert migrated.get("lesson_class") == "process"
+        assert migrated.get("provisional") is False

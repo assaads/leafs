@@ -195,6 +195,25 @@ LeaFS scans your project structure on first run and seeds initial tags:
 
 New tags auto-created when 2+ learnings share a pattern that doesn't fit existing tags.
 
+## Memory Health
+
+Two read-mostly scripts surface and (optionally) clean up memory health. Both
+always exit 0 and never raise — safe to run from a hook or cron.
+
+- **`python3 scripts/feedback.py [--apply] [--tier global|project|both] [--json]`**
+  — scans for stale lessons (active, older than 30 days, never applied),
+  near-duplicate pairs, repeated-pattern skill candidates, and
+  expired-provisional learnings. Without `--apply` it only prints a report;
+  with `--apply` it sets flagged lessons to `status: stale` with a lineage
+  note (deletion is never performed).
+- **`python3 scripts/stats.py [--tier global|project|both] [--json]`**
+  — read-only dashboard: total learnings, breakdowns by status and lesson
+  class, provisional/validated counts, accumulated time saved, total
+  applications, and a top-applied leaderboard.
+
+Scheduling these (cron or a Claude Code hook) is an opt-in decision separate
+from the scripts themselves.
+
 ## Architecture
 
 ```
@@ -208,10 +227,14 @@ scripts/
   bug_capture.py               # Auto-capture from bug fix diffs
   review_capture.py            # Auto-capture from code review feedback
   consolidate.py               # Merge + dedup + decay + refinement
+  feedback.py                  # Memory-health scan + bounded cleanup (--apply/--json)
+  stats.py                     # Read-only memory dashboard (--json)
   propagate.py                 # Pattern propagation scanner
   retrieve.py                  # Context injection
   lib/
     storage.py                 # Core storage: tags, dedup, refinement check
+    lifecycle.py               # Metrics, lineage, provisional, validation gate, variants
+    feedback.py                # Feedback scanner + apply (stale/dup/skills/expired-provisional)
 tests/
   test_bug_capture.py          # Bug capture tests (9)
   test_review_capture.py       # Review capture tests (9)

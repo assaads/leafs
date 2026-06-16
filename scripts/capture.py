@@ -28,6 +28,7 @@ from lib.storage import (
     global_learnings_dir,
     project_learnings_dir,
 )
+from lib.lifecycle import classify_lesson_class, make_provisional
 
 # ---------------------------------------------------------------------------
 # Pattern definitions
@@ -374,6 +375,16 @@ def _write_learning(category, confidence, text, file_paths):
 
     if file_paths:
         learning["files"] = file_paths
+
+    # Lifecycle (SIA-derived): classify the lesson (harness/weight/process) and
+    # enter the provisional grace period. Validation clears provisional later
+    # (feedback agent — Goal B). classify_lesson_class never raises; make_provisional
+    # returns a copy with provisional=True + provisional_until = now + grace.
+    try:
+        learning["lesson_class"] = classify_lesson_class(text)
+        learning = make_provisional(learning, now=now)
+    except Exception:
+        pass
 
     pending.append(learning)
     save_pending(tier_dir, pending)

@@ -10,6 +10,9 @@ from scripts.lib.storage import (
     SCOPE_VALUES,
     PROMOTION_STATE_VALUES,
     SOURCE_EVENT_VALUES,
+    STATUS_VALUES,
+    LESSON_CLASS_VALUES,
+    VARIANT_OUTCOME_VALUES,
 )
 
 
@@ -187,3 +190,98 @@ class TestSchemaExtension:
         extended = extend_schema_with_defaults(learning)
         assert extended["confidence"] == 0.95
         assert extended["archived"] is True
+
+
+class TestLifecycleSchemaFields:
+    """Test lifecycle fields (metrics, lineage, provisional, lesson_class)."""
+
+    def test_status_values_defined(self):
+        """Valid lifecycle status values should be defined."""
+        assert set(STATUS_VALUES) == {"active", "stale", "deprecated", "superseded"}
+
+    def test_lesson_class_values_defined(self):
+        """Valid lesson class values should be defined."""
+        assert set(LESSON_CLASS_VALUES) == {"harness", "weight", "process"}
+
+    def test_normalize_adds_metrics_block(self):
+        v2 = {"id": "L001", "rule": "test"}
+        normalized = normalize_learning(v2)
+        assert "metrics" in normalized
+        m = normalized["metrics"]
+        assert m["applied_count"] == 0
+        assert m["successes"] == 0
+        assert m["failures"] == 0
+        assert m["time_saved_min"] == 0
+        assert m["last_applied"] is None
+
+    def test_normalize_adds_lineage_fields(self):
+        v2 = {"id": "L001", "rule": "test"}
+        normalized = normalize_learning(v2)
+        assert normalized["derived_from"] is None
+        assert normalized["lineage"] == []
+        assert normalized["status"] == "active"
+        assert normalized["superseded_by"] is None
+
+    def test_normalize_adds_provisional_fields(self):
+        v2 = {"id": "L001", "rule": "test"}
+        normalized = normalize_learning(v2)
+        assert normalized["provisional"] is False
+        assert normalized["provisional_until"] is None
+        assert normalized["validated"] is False
+
+    def test_normalize_adds_lesson_class(self):
+        v2 = {"id": "L001", "rule": "test"}
+        normalized = normalize_learning(v2)
+        assert normalized["lesson_class"] == "process"
+
+    def test_extend_adds_all_lifecycle_fields(self):
+        partial = {"id": "L001", "rule": "test"}
+        extended = extend_schema_with_defaults(partial)
+        assert "metrics" in extended
+        assert "lineage" in extended
+        assert "status" in extended
+        assert "provisional" in extended
+        assert "lesson_class" in extended
+
+    def test_extend_preserves_existing_lesson_class(self):
+        learning = {"id": "L001", "rule": "test", "lesson_class": "weight"}
+        extended = extend_schema_with_defaults(learning)
+        assert extended["lesson_class"] == "weight"
+
+
+class TestVariantSchemaFields:
+    """Test A/B variant-tracking fields (SIA pattern 5: A/B variant tracking)."""
+
+    def test_variant_outcome_values_defined(self):
+        """Valid variant outcome values should be defined."""
+        assert set(VARIANT_OUTCOME_VALUES) == {"undecided", "winner", "loser"}
+
+    def test_normalize_adds_variant_fields(self):
+        """Normalize should add variant_group + variant_outcome defaults."""
+        normalized = normalize_learning({"id": "L001", "rule": "test"})
+        assert normalized["variant_group"] is None
+        assert normalized["variant_outcome"] == "undecided"
+
+    def test_extend_adds_variant_fields(self):
+        """Extend should add variant_group + variant_outcome defaults."""
+        extended = extend_schema_with_defaults({"id": "L001", "rule": "test"})
+        assert extended["variant_group"] is None
+        assert extended["variant_outcome"] == "undecided"
+
+    def test_normalize_preserves_existing_variant_group(self):
+        """Normalize should keep an existing variant_group, not overwrite it."""
+        normalized = normalize_learning(
+            {"id": "L001", "rule": "test", "variant_group": "vg-ab1"})
+        assert normalized["variant_group"] == "vg-ab1"
+
+    def test_normalize_preserves_existing_variant_outcome(self):
+        """Normalize should keep an existing variant_outcome, not reset it."""
+        normalized = normalize_learning(
+            {"id": "L001", "rule": "test", "variant_outcome": "winner"})
+        assert normalized["variant_outcome"] == "winner"
+
+    def test_extend_preserves_existing_variant_group(self):
+        """Extend should keep an existing variant_group."""
+        extended = extend_schema_with_defaults(
+            {"id": "L001", "rule": "test", "variant_group": "vg-ab9"})
+        assert extended["variant_group"] == "vg-ab9"

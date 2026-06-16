@@ -11,8 +11,9 @@ from scripts.lib.storage import normalize_learning, load_index, save_index
 from scripts.lib.config import CONFIG_DEFAULTS
 
 
-# Current migration version
-MIGRATION_VERSION = 2
+# Current migration version (bumped to 3: lifecycle fields — metrics, lineage,
+# provisional, lesson_class — added via normalize_learning)
+MIGRATION_VERSION = 3
 
 
 def is_migration_needed(index):

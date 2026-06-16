@@ -209,6 +209,18 @@ SOURCE_EVENT_VALUES = [
     "refinement",
 ]
 
+# Valid lifecycle status values (SIA pattern 2: generation lineage)
+STATUS_VALUES = ["active", "stale", "deprecated", "superseded"]
+
+# Valid lesson class values (SIA pattern 7: harness vs weight distinction)
+# harness = workflow / skill / process change
+# weight  = tunable config parameter (timeout, retries, model)
+# process = general procedural lesson (default)
+LESSON_CLASS_VALUES = ["harness", "weight", "process"]
+
+# Valid A/B variant outcome values (SIA pattern 5: A/B variant tracking)
+VARIANT_OUTCOME_VALUES = ["undecided", "winner", "loser"]
+
 
 def normalize_learning(learning):
     """Normalize a v2/v2.0 learning to v3 schema.
@@ -267,6 +279,43 @@ def normalize_learning(learning):
     normalized.setdefault("promotion_targets", [])
     normalized.setdefault("archived", False)
     normalized.setdefault("secret_redacted", False)
+
+    # Lifecycle fields (SIA-derived)
+    # Metrics (pattern 1): applied_count is distinct from recurrence_count —
+    # recurrence = re-detected at capture; applied = deliberately used + outcome logged.
+    if "metrics" not in normalized or not isinstance(normalized.get("metrics"), dict):
+        normalized["metrics"] = {
+            "applied_count": 0,
+            "successes": 0,
+            "failures": 0,
+            "time_saved_min": 0,
+            "last_applied": None,
+        }
+    else:
+        m = normalized["metrics"]
+        m.setdefault("applied_count", 0)
+        m.setdefault("successes", 0)
+        m.setdefault("failures", 0)
+        m.setdefault("time_saved_min", 0)
+        m.setdefault("last_applied", None)
+
+    # Lineage (pattern 2)
+    normalized.setdefault("derived_from", None)
+    normalized.setdefault("lineage", [])
+    normalized.setdefault("status", "active")
+    normalized.setdefault("superseded_by", None)
+
+    # Provisional / rollback grace period (pattern 6)
+    normalized.setdefault("provisional", False)
+    normalized.setdefault("provisional_until", None)
+    normalized.setdefault("validated", False)
+
+    # Lesson class (pattern 7)
+    normalized.setdefault("lesson_class", "process")
+
+    # A/B variant tracking (pattern 5)
+    normalized.setdefault("variant_group", None)
+    normalized.setdefault("variant_outcome", "undecided")
 
     # Ensure scope is valid
     if normalized.get("scope") not in SCOPE_VALUES:
@@ -327,6 +376,25 @@ def extend_schema_with_defaults(learning):
         "promotion_targets": learning.get("promotion_targets", []),
         "archived": learning.get("archived", False),
         "secret_redacted": learning.get("secret_redacted", False),
+        # Lifecycle fields (SIA-derived)
+        "metrics": learning.get("metrics") if isinstance(learning.get("metrics"), dict) else {
+            "applied_count": 0,
+            "successes": 0,
+            "failures": 0,
+            "time_saved_min": 0,
+            "last_applied": None,
+        },
+        "derived_from": learning.get("derived_from"),
+        "lineage": learning.get("lineage", []),
+        "status": learning.get("status", "active"),
+        "superseded_by": learning.get("superseded_by"),
+        "provisional": learning.get("provisional", False),
+        "provisional_until": learning.get("provisional_until"),
+        "validated": learning.get("validated", False),
+        "lesson_class": learning.get("lesson_class", "process"),
+        # A/B variant tracking (SIA pattern 5)
+        "variant_group": learning.get("variant_group"),
+        "variant_outcome": learning.get("variant_outcome", "undecided"),
     }
 
     # Preserve any unknown fields
