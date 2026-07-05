@@ -121,6 +121,25 @@ Capture (Hooks) → Storage (Tag-Indexed YAML) → Retrieval (SessionStart Hook)
 
 Questions (messages with `?`) are excluded to avoid false positives.
 
+### Implicit Reward Signals
+
+LeaFS also learns from *implicit* signals — no explicit "remember:" needed.
+Each user message is scanned for reward signals:
+
+**Negative** (lowers confidence, bumps failures):
+- Correction words: "no", "wrong", "actually", "try again", "that's not right"
+- "You already told me this" (retrieval gave irrelevant context)
+- Duplicate / near-identical question in the same session (prior answer unhelpful)
+
+**Positive** (raises confidence, bumps successes):
+- "thanks", "perfect", "that works", "great", "looks good", "shipped"
+
+Signals are attributed to the learnings whose tags match the current prompt
+(cap 5 per message) and adjust confidence by ±`reward_confidence_delta`
+(default 0.05, clamped 0..1). Each signal appends to the learning's
+`reward_window` (capped at 10) so `dynamic_accuracy` tracks recent
+performance. Disable with `rewards_enabled: false` in the config.
+
 ## Hooks
 
 | Event | Script | Purpose |
