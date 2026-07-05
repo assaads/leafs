@@ -221,6 +221,19 @@ LESSON_CLASS_VALUES = ["harness", "weight", "process"]
 # Valid A/B variant outcome values (SIA pattern 5: A/B variant tracking)
 VARIANT_OUTCOME_VALUES = ["undecided", "winner", "loser"]
 
+# v4 trajectory protocol: categorized failure type (WHAT went wrong).
+# Distinct from failure_step_category (WHERE in the chain) added in Plan 05.
+FAILURE_TYPE_VALUES = [
+    "wrong_approach",
+    "wrong_api_or_tool",
+    "wrong_syntax",
+    "wrong_assumption",
+    "incomplete_solution",
+    "hallucinated_info",
+    "style_preference",
+    "other",
+]
+
 
 def normalize_learning(learning):
     """Normalize a v2/v2.0 learning to v3 schema.
@@ -317,6 +330,30 @@ def normalize_learning(learning):
     normalized.setdefault("variant_group", None)
     normalized.setdefault("variant_outcome", "undecided")
 
+    # v4 trajectory protocol (structured learning event)
+    normalized.setdefault("task_description", None)
+    normalized.setdefault("agent_approach", None)
+    normalized.setdefault("failure_point", None)
+    normalized.setdefault("human_correction", None)
+    normalized.setdefault("resolution", None)
+
+    # failure_type is a closed enum — coerce unknowns to "other"
+    ft = normalized.get("failure_type")
+    if ft is None:
+        normalized["failure_type"] = None
+    elif ft not in FAILURE_TYPE_VALUES:
+        normalized["failure_type"] = "other"
+
+    # session_meta block — backfill subkeys + timestamp from created_at
+    sm = normalized.get("session_meta")
+    if not isinstance(sm, dict):
+        sm = {}
+    sm.setdefault("agent_type", None)
+    sm.setdefault("project", None)
+    sm.setdefault("language_framework", None)
+    sm.setdefault("timestamp", normalized.get("created_at"))
+    normalized["session_meta"] = sm
+
     # Ensure scope is valid
     if normalized.get("scope") not in SCOPE_VALUES:
         normalized["scope"] = "user"
@@ -392,6 +429,14 @@ def extend_schema_with_defaults(learning):
         "provisional_until": learning.get("provisional_until"),
         "validated": learning.get("validated", False),
         "lesson_class": learning.get("lesson_class", "process"),
+        # v4 trajectory protocol
+        "task_description": learning.get("task_description"),
+        "agent_approach": learning.get("agent_approach"),
+        "failure_point": learning.get("failure_point"),
+        "failure_type": learning.get("failure_type"),
+        "human_correction": learning.get("human_correction"),
+        "resolution": learning.get("resolution"),
+        "session_meta": learning.get("session_meta") if isinstance(learning.get("session_meta"), dict) else {},
         # A/B variant tracking (SIA pattern 5)
         "variant_group": learning.get("variant_group"),
         "variant_outcome": learning.get("variant_outcome", "undecided"),
