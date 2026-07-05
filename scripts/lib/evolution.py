@@ -350,3 +350,70 @@ def propose_patterns(tier_dir, min_count=3, now=None):
                 "created": today,
             })
     return proposals
+
+
+def run_evolution(tier_dir, now=None, archive=True, config=None):
+    """Run all scanners, persist proposals + decision log, archive stale.
+
+    Returns {proposals, archived, decisions_added}. Never raises.
+    """
+    cfg = config or {}
+    today = now or datetime.utcnow().strftime("%Y-%m-%d")
+    proposals = []
+    try:
+        proposals += propose_promotions(
+            tier_dir,
+            min_confidence=cfg.get("evolution_promotion_confidence", 0.9),
+            min_sessions=cfg.get("evolution_promotion_sessions", 5),
+            now=today)
+    except Exception:
+        pass
+    try:
+        proposals += propose_merges(
+            tier_dir,
+            threshold=cfg.get("evolution_merge_threshold", 0.8), now=today)
+    except Exception:
+        pass
+    try:
+        proposals += propose_contradictions(tier_dir, now=today)
+    except Exception:
+        pass
+    try:
+        proposals += propose_refinements(tier_dir, now=today)
+    except Exception:
+        pass
+    try:
+        proposals += propose_patterns(
+            tier_dir,
+            min_count=cfg.get("evolution_pattern_min", 3), now=today)
+    except Exception:
+        pass
+
+    # Persist proposals (overwrite — fresh scan each run)
+    try:
+        save_proposals(tier_dir, proposals)
+    except Exception:
+        pass
+
+    archived = []
+    if archive:
+        try:
+            archived = archive_stale(
+                tier_dir, now=today,
+                max_age_days=cfg.get("evolution_stale_days", 30),
+                min_confidence=cfg.get("evolution_stale_min_confidence", 0.3))
+        except Exception:
+            archived = []
+
+    decisions_added = 0
+    for p in proposals:
+        append_decision_log(tier_dir, {
+            "type": p["type"], "ids": p["ids"], "reason": p["reason"],
+            "severity": p.get("severity", "info"), "date": today,
+            "status": "proposed",
+        })
+        decisions_added += 1
+
+    return {"proposals": proposals, "archived": archived,
+            "decisions_added": decisions_added}
+

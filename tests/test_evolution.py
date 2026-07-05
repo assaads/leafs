@@ -194,3 +194,25 @@ class TestProposePatterns:
                 {"id": "L2", "rule": "r2", "tags": ["backend"], "failure_type": "wrong_syntax"},
             ]}, f)
         assert ev.propose_patterns(tier, min_count=3) == []
+
+
+class TestRunEvolution:
+    def test_runs_all_scanners_and_writes_outputs(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        # one stale + one promotion candidate
+        from datetime import datetime, timedelta
+        old = (datetime.utcnow() - timedelta(days=60)).strftime("%Y-%m-%d")
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "stale", "tags": ["backend"], "confidence": 0.1,
+                 "created": old, "metrics": {"applied_count": 0, "successes": 0, "failures": 0}},
+                {"id": "L2", "rule": "promote me", "tags": ["backend"], "confidence": 0.95,
+                 "validated": True,
+                 "metrics": {"applied_count": 6, "successes": 6, "failures": 0}},
+            ]}, f)
+        result = ev.run_evolution(tier)
+        assert "L1" in result["archived"]
+        assert any("L2" in p["ids"] for p in result["proposals"] if p["type"] == "promotion")
+        # Outputs persisted
+        assert isinstance(ev.load_proposals(tier), list)
+        assert any(d["type"] == "archive" for d in ev.load_decisions(tier))
