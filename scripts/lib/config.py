@@ -68,6 +68,13 @@ CONFIG_DEFAULTS = {
     "reward_attribution_max": 5,
     "duplicate_question_threshold": 0.75,
     "session_question_window": 20,
+
+    # NEW: Data governance
+    "governance_enabled": True,
+    "governance_quality_threshold": 0.4,
+    "governance_dedup_threshold": 0.9,
+    "governance_one_off_detection": True,
+    "preference_scope_enforced": True,
 }
 
 

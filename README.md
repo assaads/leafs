@@ -140,6 +140,24 @@ Signals are attributed to the learnings whose tags match the current prompt
 `reward_window` (capped at 10) so `dynamic_accuracy` tracks recent
 performance. Disable with `rewards_enabled: false` in the config.
 
+### Data Governance
+
+Not every correction is worth remembering. At consolidation each learning is:
+
+- **Quality-scored** on specificity, generality, clarity, verifiability (0..1).
+  Below `governance_quality_threshold` (default 0.4) it's flagged `low_quality`.
+- **One-off detected** — rules tied to a specific version / absolute path / line
+  number with no generalizable principle are forced to `scope: local`
+  (`session-only` tag) so they never propagate.
+- **Preference-scoped** — `type: preference` entries are clamped to project/local;
+  preferences never go global.
+- **Secret-redacted** — credentials / tokens in any text field (incl. trajectory
+  fields) are replaced with `[REDACTED]`.
+- **Deduped** — a new entry >0.9 similar to an existing one reinforces it instead
+  of creating a duplicate.
+
+Retrieval ranking folds `quality_score.total` into the relevance score.
+
 ## Hooks
 
 | Event | Script | Purpose |

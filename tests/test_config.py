@@ -72,6 +72,23 @@ class TestConfigDefaults:
         assert CONFIG_DEFAULTS["duplicate_question_threshold"] == 0.75
         assert CONFIG_DEFAULTS["session_question_window"] == 20
 
+    def test_governance_config_keys_have_expected_defaults(self):
+        """v4 data-governance config keys should exist with expected defaults."""
+        assert CONFIG_DEFAULTS["governance_enabled"] is True
+        assert CONFIG_DEFAULTS["governance_quality_threshold"] == 0.4
+        assert CONFIG_DEFAULTS["governance_dedup_threshold"] == 0.9
+        assert CONFIG_DEFAULTS["governance_one_off_detection"] is True
+        assert CONFIG_DEFAULTS["preference_scope_enforced"] is True
+
+    def test_load_config_exposes_governance_keys(self):
+        """load_config() should expose the v4 governance keys."""
+        config = load_config()
+        assert config["governance_enabled"] is True
+        assert config["governance_quality_threshold"] == 0.4
+        assert config["governance_dedup_threshold"] == 0.9
+        assert config["governance_one_off_detection"] is True
+        assert config["preference_scope_enforced"] is True
+
 
 class TestConfigLoading:
     """Test configuration loading and merging."""
