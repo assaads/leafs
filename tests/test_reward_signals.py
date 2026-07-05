@@ -2,9 +2,16 @@
 
 import os
 import json
+import subprocess
+import sys
 import tempfile
 from unittest import mock
 from scripts import reward_signals
+
+_SCRIPT = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "scripts", "reward_signals.py",
+)
 
 
 def _seed_tier(tmp, tag="backend", lid="L1", conf=0.5):
@@ -76,3 +83,79 @@ class TestHookMain:
                 data = json.load(f)
             # duplicate → negative reward applied
             assert data["learnings"][0]["metrics"]["failures"] == 1
+
+
+class TestHookSubprocessContract:
+    """Never-block contract: hook invoked as a subprocess from a FOREIGN cwd
+    must exit 0 with no Traceback, regardless of input.
+
+    Regression for the BLOCK-severity import bug: when the hook was loaded via
+    `from scripts.lib import ...` without a sys.path bootstrap, running it from
+    a cwd that is not the worktree root crashed at module-LOAD time with
+    ModuleNotFoundError — before main()'s try/except could engage — breaking
+    the user's Claude session on every prompt.
+    """
+
+    @staticmethod
+    def _run(payload, cwd):
+        return subprocess.run(
+            [sys.executable, _SCRIPT],
+            input=payload, cwd=cwd,
+            capture_output=True, text=True, timeout=15,
+        )
+
+    def test_minimal_payload_exits_0_from_foreign_cwd(self):
+        """RED baseline: a valid UserPromptSubmit payload must not crash."""
+        payload = json.dumps({"prompt": "perfect, thanks"})
+        with tempfile.TemporaryDirectory() as foreign:
+            env = {**os.environ, "HOME": foreign, "PWD": foreign}
+            proc = subprocess.run(
+                [sys.executable, _SCRIPT],
+                input=payload, cwd=foreign,
+                capture_output=True, text=True, timeout=15, env=env,
+            )
+        assert proc.returncode == 0, (
+            f"expected exit 0, got {proc.returncode}\n--- stderr ---\n{proc.stderr}"
+        )
+        assert "Traceback" not in proc.stderr, (
+            f"Traceback in stderr:\n{proc.stderr}"
+        )
+
+    def test_rewards_disabled_exits_0_and_writes_nothing(self):
+        """Never-block rail (a): rewards_enabled=False short-circuits silently,
+        writing no state files. Guards that the disabled path also exits 0."""
+        with tempfile.TemporaryDirectory() as foreign:
+            cfg_dir = os.path.join(foreign, ".claude", "learnings")
+            os.makedirs(cfg_dir, exist_ok=True)
+            # Config file is JSON-encoded despite the .yaml name (see lib/config.py).
+            with open(os.path.join(cfg_dir, "leafs-config.yaml"), "w") as f:
+                json.dump({"rewards_enabled": False}, f)
+            payload = json.dumps({"prompt": "perfect, thanks"})
+            env = {**os.environ, "HOME": foreign, "PWD": foreign}
+            proc = subprocess.run(
+                [sys.executable, _SCRIPT],
+                input=payload, cwd=foreign,
+                capture_output=True, text=True, timeout=15, env=env,
+            )
+            state_file = os.path.join(cfg_dir, ".session_questions.json")
+            assert proc.returncode == 0, f"exit={proc.returncode} stderr=\n{proc.stderr}"
+            assert "Traceback" not in proc.stderr
+            assert not os.path.exists(state_file), "disabled hook must not write state"
+
+    def test_malformed_json_exits_0_no_traceback(self):
+        """Never-block rail (b): malformed/empty stdin must not crash the hook.
+        The user's session must never be blocked by a bad payload."""
+        for bad in ("", "{not json", "garbage"):
+            with tempfile.TemporaryDirectory() as foreign:
+                env = {**os.environ, "HOME": foreign, "PWD": foreign}
+                proc = subprocess.run(
+                    [sys.executable, _SCRIPT],
+                    input=bad, cwd=foreign,
+                    capture_output=True, text=True, timeout=15, env=env,
+                )
+                assert proc.returncode == 0, (
+                    f"input={bad!r}: exit={proc.returncode} stderr=\n{proc.stderr}"
+                )
+                assert "Traceback" not in proc.stderr, (
+                    f"input={bad!r}: Traceback in stderr:\n{proc.stderr}"
+                )

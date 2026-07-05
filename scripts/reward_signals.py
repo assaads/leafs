@@ -9,10 +9,14 @@ import json
 import os
 import sys
 
-from scripts.lib import storage
-from scripts.lib.storage import global_learnings_dir, project_learnings_dir, detect_tags
-from scripts.lib.config import load_config
-from scripts.lib.rewards import (
+# Bootstrap: make `lib` importable when the hook is invoked as a subprocess
+# from a cwd that is not the worktree root (Claude's hook system).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from lib import storage
+from lib.storage import global_learnings_dir, project_learnings_dir, detect_tags
+from lib.config import load_config
+from lib.rewards import (
     classify_signal, detect_duplicate_question, record_reward,
 )
 
