@@ -151,20 +151,44 @@ Questions (messages with `?`) are excluded to avoid false positives.
 
 ## Learning Format
 
-Each learning stored with type, scope, and actionable rule:
+Each learning stores a v4 trajectory record — the structured context of the
+learning event — alongside the actionable rule:
 
 ```json
 {
   "id": "L001",
-  "rule": "Use http client instead of fetch",
+  "rule": "Use httpx instead of requests for internal services",
   "type": "preference",
   "tags": ["backend"],
   "scope": "project",
-  "scope_detail": "api",
   "confidence": 0.85,
-  "raw_context": "no dont use fetch in routes.py, use the http client instead"
+  "task_description": null,
+  "agent_approach": null,
+  "failure_point": null,
+  "failure_type": "wrong_api_or_tool",
+  "human_correction": "no, don't use requests, use the http client",
+  "resolution": "Switched to httpx client",
+  "session_meta": {
+    "agent_type": "claude-code",
+    "project": "leafs",
+    "language_framework": "python",
+    "timestamp": "2026-07-05T00:00:00Z"
+  }
 }
 ```
+
+`failure_type` is a closed taxonomy:
+
+| Value | Meaning |
+|-------|---------|
+| `wrong_approach` | Strategy/steps chosen were wrong from the start |
+| `wrong_api_or_tool` | Right task, wrong API/library/tool |
+| `wrong_syntax` | Right tool, syntax/usage error |
+| `wrong_assumption` | Built on a false premise |
+| `incomplete_solution` | Correct direction, missing cases |
+| `hallucinated_info` | Invented a fact/API that doesn't exist |
+| `style_preference` | Worked, but violates convention |
+| `other` | Doesn't fit above |
 
 ## Propagation Config
 

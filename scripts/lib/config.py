@@ -9,6 +9,8 @@ import os
 
 # Default configuration values
 CONFIG_DEFAULTS = {
+    # Schema version this build understands (bumped by each migrator).
+    "schema_version": 4,
     # Existing v1/v2 config (preserved for backward compatibility)
     "propagation_enabled": True,
     "throttle_seconds": 30,

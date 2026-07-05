@@ -59,6 +59,10 @@ class TestConfigDefaults:
         """Secret redaction should be enabled by default."""
         assert CONFIG_DEFAULTS["secret_redaction_enabled"] is True
 
+    def test_schema_version_defaults_to_4(self):
+        """schema_version should default to 4 (v4 trajectory format)."""
+        assert CONFIG_DEFAULTS["schema_version"] == 4
+
 
 class TestConfigLoading:
     """Test configuration loading and merging."""
