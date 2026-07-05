@@ -489,8 +489,9 @@ def redact_secrets(text, return_modified=False, is_learning=False):
             learning["rule"] = redacted_rule
             modified = True
 
-        # Check why/raw_context fields
-        for field in ["why", "raw_context"]:
+        # Check why/raw_context + v4 trajectory text fields
+        for field in ["why", "raw_context", "human_correction",
+                      "resolution", "task_description", "agent_approach"]:
             value = learning.get(field, "")
             redacted_value = _redact_text(value)
             if redacted_value != value:
