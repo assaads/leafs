@@ -234,3 +234,57 @@ class TestRunEvolution:
         monkeypatch.setattr(ev, "propose_merges", spy)
         ev.run_evolution(tier, config={"evolve_merge_threshold": 0.55})
         assert captured.get("threshold") == 0.55
+
+    def test_evolve_promotion_confidence_config_reaches_propose_promotions(self, tmp_path, monkeypatch):
+        """Config override of evolve_promotion_confidence must flow to propose_promotions.
+
+        Regression guard: run_evolution previously read the wrong key name
+        ('evolution_promotion_confidence'), so user overrides were silently ignored
+        and the threshold always fell back to 0.9.
+        """
+        tier = _tier(str(tmp_path))
+        captured = {}
+
+        def spy(tier_dir, min_confidence=0.9, min_sessions=5, now=None):
+            captured["min_confidence"] = min_confidence
+            return []
+
+        monkeypatch.setattr(ev, "propose_promotions", spy)
+        ev.run_evolution(tier, config={"evolve_promotion_confidence": 0.77})
+        assert captured.get("min_confidence") == 0.77
+
+    def test_evolve_promotion_sessions_config_reaches_propose_promotions(self, tmp_path, monkeypatch):
+        """Config override of evolve_promotion_sessions must flow to propose_promotions.
+
+        Regression guard: run_evolution previously read the wrong key name
+        ('evolution_promotion_sessions'), so user overrides were silently ignored
+        and the value always fell back to 5.
+        """
+        tier = _tier(str(tmp_path))
+        captured = {}
+
+        def spy(tier_dir, min_confidence=0.9, min_sessions=5, now=None):
+            captured["min_sessions"] = min_sessions
+            return []
+
+        monkeypatch.setattr(ev, "propose_promotions", spy)
+        ev.run_evolution(tier, config={"evolve_promotion_sessions": 11})
+        assert captured.get("min_sessions") == 11
+
+    def test_evolve_pattern_min_config_reaches_propose_patterns(self, tmp_path, monkeypatch):
+        """Config override of evolve_pattern_min must flow to propose_patterns.
+
+        Regression guard: run_evolution previously read the wrong key name
+        ('evolution_pattern_min'), so user overrides were silently ignored
+        and the value always fell back to 3.
+        """
+        tier = _tier(str(tmp_path))
+        captured = {}
+
+        def spy(tier_dir, min_count=3, now=None):
+            captured["min_count"] = min_count
+            return []
+
+        monkeypatch.setattr(ev, "propose_patterns", spy)
+        ev.run_evolution(tier, config={"evolve_pattern_min": 7})
+        assert captured.get("min_count") == 7

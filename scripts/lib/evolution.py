@@ -363,8 +363,8 @@ def run_evolution(tier_dir, now=None, archive=True, config=None):
     try:
         proposals += propose_promotions(
             tier_dir,
-            min_confidence=cfg.get("evolution_promotion_confidence", 0.9),
-            min_sessions=cfg.get("evolution_promotion_sessions", 5),
+            min_confidence=cfg.get("evolve_promotion_confidence", 0.9),
+            min_sessions=cfg.get("evolve_promotion_sessions", 5),
             now=today)
     except Exception:
         pass
@@ -385,7 +385,7 @@ def run_evolution(tier_dir, now=None, archive=True, config=None):
     try:
         proposals += propose_patterns(
             tier_dir,
-            min_count=cfg.get("evolution_pattern_min", 3), now=today)
+            min_count=cfg.get("evolve_pattern_min", 3), now=today)
     except Exception:
         pass
 
