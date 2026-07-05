@@ -70,6 +70,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/evolve.py\"",
+            "timeout": 10
+          }
+        ]
       }
     ]
   }
