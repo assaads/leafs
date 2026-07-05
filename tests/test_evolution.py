@@ -72,3 +72,57 @@ class TestArchiveStale:
             json.dump({"tag": "backend", "learnings": [
                 self._entry("L1", conf=0.8, days_old=60)]}, f)
         assert ev.archive_stale(tier, min_confidence=0.3) == []
+
+
+class TestProposePromotions:
+    def _entry(self, lid, conf, validated, applied):
+        return {"id": lid, "rule": f"r{lid}", "confidence": conf,
+                "validated": validated, "tags": ["backend"],
+                "metrics": {"applied_count": applied, "successes": 0, "failures": 0}}
+
+    def test_proposes_validated_high_confidence(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                self._entry("L1", conf=0.92, validated=True, applied=6)]}, f)
+        proposals = ev.propose_promotions(tier, min_confidence=0.9, min_sessions=5)
+        assert len(proposals) == 1
+        assert proposals[0]["type"] == "promotion"
+        assert "L1" in proposals[0]["ids"]
+
+    def test_skips_unvalidated(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                self._entry("L1", conf=0.95, validated=False, applied=10)]}, f)
+        assert ev.propose_promotions(tier) == []
+
+    def test_skips_low_applied_count(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                self._entry("L1", conf=0.95, validated=True, applied=2)]}, f)
+        assert ev.propose_promotions(tier, min_sessions=5) == []
+
+
+class TestProposeMerges:
+    def test_proposes_merge_for_near_duplicates(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "always use parameterized queries for sql",
+                 "tags": ["backend"], "confidence": 0.7},
+                {"id": "L2", "rule": "always use parameterized queries for sql injection",
+                 "tags": ["backend"], "confidence": 0.7},
+            ]}, f)
+        proposals = ev.propose_merges(tier, threshold=0.8)
+        assert any(p["type"] == "merge" and set(p["ids"]) == {"L1", "L2"} for p in proposals)
+
+    def test_no_merge_for_unrelated(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "use parameterized sql queries", "tags": ["backend"]},
+                {"id": "L2", "rule": "restart docker container on env change", "tags": ["backend"]},
+            ]}, f)
+        assert ev.propose_merges(tier) == []
