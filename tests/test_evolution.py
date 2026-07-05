@@ -126,3 +126,71 @@ class TestProposeMerges:
                 {"id": "L2", "rule": "restart docker container on env change", "tags": ["backend"]},
             ]}, f)
         assert ev.propose_merges(tier) == []
+
+
+class TestProposeContradictions:
+    def test_flags_negation_vs_affirmation_same_tag(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "use fetch for http requests", "tags": ["backend"]},
+                {"id": "L2", "rule": "never use fetch for http requests", "tags": ["backend"]},
+            ]}, f)
+        proposals = ev.propose_contradictions(tier)
+        assert any(p["type"] == "contradiction" and set(p["ids"]) == {"L1", "L2"} for p in proposals)
+
+    def test_no_contradiction_for_unrelated(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "use fetch for http", "tags": ["backend"]},
+                {"id": "L2", "rule": "restart docker on env change", "tags": ["backend"]},
+            ]}, f)
+        assert ev.propose_contradictions(tier) == []
+
+
+class TestProposeRefinements:
+    def test_flags_low_accuracy_after_use(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "outdated rule about old api",
+                 "tags": ["backend"], "confidence": 0.4,
+                 "metrics": {"applied_count": 4, "successes": 1, "failures": 3},
+                 "reward_window": [
+                     {"signal": "negative"}, {"signal": "negative"},
+                     {"signal": "positive"}]},
+                 ]}, f)
+        proposals = ev.propose_refinements(tier)
+        assert any(p["type"] == "refinement" and "L1" in p["ids"] for p in proposals)
+
+    def test_skips_healthy_entry(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "good rule", "tags": ["backend"], "confidence": 0.9,
+                 "metrics": {"applied_count": 5, "successes": 5, "failures": 0},
+                 "reward_window": [{"signal": "positive"}]}]}, f)
+        assert ev.propose_refinements(tier) == []
+
+
+class TestProposePatterns:
+    def test_flags_recurring_failure_type(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "r1", "tags": ["backend"], "failure_type": "wrong_api_or_tool"},
+                {"id": "L2", "rule": "r2", "tags": ["backend"], "failure_type": "wrong_api_or_tool"},
+                {"id": "L3", "rule": "r3", "tags": ["backend"], "failure_type": "wrong_api_or_tool"},
+            ]}, f)
+        proposals = ev.propose_patterns(tier, min_count=3)
+        assert any(p["type"] == "pattern" and "wrong_api_or_tool" in p["reason"] for p in proposals)
+
+    def test_no_pattern_below_threshold(self, tmp_path):
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [
+                {"id": "L1", "rule": "r1", "tags": ["backend"], "failure_type": "wrong_syntax"},
+                {"id": "L2", "rule": "r2", "tags": ["backend"], "failure_type": "wrong_syntax"},
+            ]}, f)
+        assert ev.propose_patterns(tier, min_count=3) == []

@@ -8,6 +8,7 @@ except archive (which is reversible). Never raises.
 
 import json
 import os
+import re as _re
 from datetime import datetime, timedelta
 
 PROPOSAL_TYPES = ("promotion", "merge", "contradiction", "refinement", "pattern")
@@ -221,6 +222,130 @@ def propose_merges(tier_dir, threshold=0.8, now=None):
                           f"{sorted(tags_a & tags_b)}",
                 "proposal": {"action": "merge",
                              "rule": a.get("rule", "")},
+                "severity": "info",
+                "created": today,
+            })
+    return proposals
+
+
+_AFFIRM_TERMS = ("use", "always", "do ", "prefer", "add", "enable", "should")
+_NEGATE_TERMS = ("don't", "do not", "never", "avoid", "stop", "not ", "disable", "don?t")
+
+
+def _negation_score(rule):
+    low = (rule or "").lower()
+    if any(t in low for t in _NEGATE_TERMS):
+        return 1.0
+    if any(t in low for t in _AFFIRM_TERMS):
+        return 0.0
+    return 0.5
+
+
+def _word_set(text):
+    return set(_re.findall(r"[a-z0-9_]+", (text or "").lower()))
+
+
+def _jaccard(a, b):
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def propose_contradictions(tier_dir, similarity_floor=0.3, now=None):
+    """Flag pairs that are topically similar but one affirms while the other negates.
+
+    Pairwise within each tag file. Returns proposals; never auto-resolves.
+    """
+    today = now or datetime.utcnow().strftime("%Y-%m-%d")
+    proposals = []
+    for fname in _iter_tag_files(tier_dir):
+        data = _load_tag(tier_dir, fname)
+        learnings = data.get("learnings") or []
+        for i, a in enumerate(learnings):
+            if not isinstance(a, dict):
+                continue
+            na = _negation_score(a.get("rule", ""))
+            wa = _word_set(a.get("rule", ""))
+            for b in learnings[i + 1:]:
+                if not isinstance(b, dict):
+                    continue
+                nb = _negation_score(b.get("rule", ""))
+                if abs(na - nb) < 1.0:  # need one fully affirm, one fully negate
+                    continue
+                sim = _jaccard(wa, _word_set(b.get("rule", "")))
+                if sim >= similarity_floor:
+                    proposals.append({
+                        "type": "contradiction",
+                        "ids": [a.get("id"), b.get("id")],
+                        "reason": f"opposite guidance on same topic (similarity {sim:.2f}); "
+                                  f"needs human resolution",
+                        "proposal": {"action": "resolve_conflict",
+                                     "rule_a": a.get("rule", ""),
+                                     "rule_b": b.get("rule", "")},
+                        "severity": "warn",
+                        "created": today,
+                    })
+    return proposals
+
+
+def _accuracy(learning):
+    """dynamic_accuracy (reward window) if present, else success_rate."""
+    rw = learning.get("reward_window")
+    if isinstance(rw, list) and rw:
+        pos = sum(1 for e in rw if e.get("signal") == "positive")
+        return pos / len(rw)
+    metrics = learning.get("metrics") or {}
+    if isinstance(metrics, dict):
+        applied = metrics.get("applied_count", 0)
+        if applied:
+            return metrics.get("successes", 0) / applied
+    return None
+
+
+def propose_refinements(tier_dir, accuracy_floor=0.5, min_applied=3, now=None):
+    """Flag entries whose current accuracy dropped (proxy: low acc + low conf + used)."""
+    today = now or datetime.utcnow().strftime("%Y-%m-%d")
+    proposals = []
+    for _fname, _i, l in _all_learnings(tier_dir):
+        metrics = l.get("metrics") or {}
+        applied = metrics.get("applied_count", 0) if isinstance(metrics, dict) else 0
+        if applied < min_applied:
+            continue
+        acc = _accuracy(l)
+        if acc is None:
+            continue
+        if acc < accuracy_floor and l.get("confidence", 1.0) < accuracy_floor:
+            proposals.append({
+                "type": "refinement",
+                "ids": [l.get("id")],
+                "reason": f"accuracy {acc:.2f} < {accuracy_floor} and confidence "
+                          f"{l.get('confidence', 0):.2f} low — environment may have changed",
+                "proposal": {"action": "refine_rule", "rule": l.get("rule", "")},
+                "severity": "warn",
+                "created": today,
+            })
+    return proposals
+
+
+def propose_patterns(tier_dir, min_count=3, now=None):
+    """When a failure_type recurs min_count+ times, propose a candidate pattern entry."""
+    today = now or datetime.utcnow().strftime("%Y-%m-%d")
+    by_type = {}
+    for _fname, _i, l in _all_learnings(tier_dir):
+        ft = l.get("failure_type")
+        if not ft:
+            continue
+        by_type.setdefault(ft, []).append(l.get("id"))
+    proposals = []
+    for ft, ids in by_type.items():
+        if len(ids) >= min_count:
+            proposals.append({
+                "type": "pattern",
+                "ids": ids,
+                "reason": f"failure_type '{ft}' recurring {len(ids)}x — candidate pattern entry",
+                "proposal": {"action": "create_pattern_entry",
+                             "failure_type": ft,
+                             "candidate_rule": f"Recurring {ft} failures — review and generalize"},
                 "severity": "info",
                 "created": today,
             })
