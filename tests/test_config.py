@@ -63,6 +63,15 @@ class TestConfigDefaults:
         """schema_version should default to 4 (v4 trajectory format)."""
         assert CONFIG_DEFAULTS["schema_version"] == 4
 
+    def test_reward_config_keys_have_expected_defaults(self):
+        """Implicit reward-signal config keys should exist with expected defaults."""
+        assert CONFIG_DEFAULTS["rewards_enabled"] is True
+        assert CONFIG_DEFAULTS["reward_window_size"] == 10
+        assert CONFIG_DEFAULTS["reward_confidence_delta"] == 0.05
+        assert CONFIG_DEFAULTS["reward_attribution_max"] == 5
+        assert CONFIG_DEFAULTS["duplicate_question_threshold"] == 0.75
+        assert CONFIG_DEFAULTS["session_question_window"] == 20
+
 
 class TestConfigLoading:
     """Test configuration loading and merging."""

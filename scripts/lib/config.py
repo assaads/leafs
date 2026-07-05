@@ -60,6 +60,14 @@ CONFIG_DEFAULTS = {
         "(?i)ghp_[a-z0-9]{36,}",  # GitHub PATs
         "(?i)xoxb-[0-9]{13,}",  # Slack bot tokens
     ],
+
+    # NEW: Implicit reward signals
+    "rewards_enabled": True,
+    "reward_window_size": 10,
+    "reward_confidence_delta": 0.05,
+    "reward_attribution_max": 5,
+    "duplicate_question_threshold": 0.75,
+    "session_question_window": 20,
 }
 
 
