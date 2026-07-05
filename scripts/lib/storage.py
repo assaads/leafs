@@ -961,9 +961,18 @@ def consolidate_pending(tier_dir):
 
     remaining = []
 
+    from scripts.lib.governance import classify, enforce_preference_scope
+
     for learning in pending:
         tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
         learning["tags"] = tags
+
+        # v4 governance: quality scoring, one-off detection, preference scope
+        try:
+            learning = enforce_preference_scope(learning)
+            learning = classify(learning)
+        except Exception:
+            pass
 
         # Add fingerprint
         learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))
