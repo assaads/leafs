@@ -75,6 +75,16 @@ CONFIG_DEFAULTS = {
     "governance_dedup_threshold": 0.9,
     "governance_one_off_detection": True,
     "preference_scope_enforced": True,
+
+    # NEW: Evolution control plane
+    "evolve_enabled": True,
+    "evolve_interval_seconds": 300,
+    "evolve_promotion_confidence": 0.9,
+    "evolve_promotion_sessions": 5,
+    "evolve_merge_threshold": 0.8,
+    "evolve_pattern_min": 3,
+    "evolution_stale_days": 30,
+    "evolution_stale_min_confidence": 0.3,
 }
 
 

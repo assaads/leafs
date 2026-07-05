@@ -216,3 +216,21 @@ class TestRunEvolution:
         # Outputs persisted
         assert isinstance(ev.load_proposals(tier), list)
         assert any(d["type"] == "archive" for d in ev.load_decisions(tier))
+
+    def test_evolve_merge_threshold_config_reaches_propose_merges(self, tmp_path, monkeypatch):
+        """Config override of evolve_merge_threshold must flow to propose_merges.
+
+        Regression guard: run_evolution previously read the wrong key name
+        ('evolution_merge_threshold'), so user overrides were silently ignored
+        and the threshold always fell back to 0.8.
+        """
+        tier = _tier(str(tmp_path))
+        captured = {}
+
+        def spy(tier_dir, threshold=0.8, now=None):
+            captured["threshold"] = threshold
+            return []
+
+        monkeypatch.setattr(ev, "propose_merges", spy)
+        ev.run_evolution(tier, config={"evolve_merge_threshold": 0.55})
+        assert captured.get("threshold") == 0.55

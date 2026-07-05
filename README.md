@@ -158,6 +158,24 @@ Not every correction is worth remembering. At consolidation each learning is:
 
 Retrieval ranking folds `quality_score.total` into the relevance score.
 
+### Automated Evolution Control Plane
+
+A throttled background pass (every `evolve_interval_seconds`, default 300s)
+makes six automated decisions on the learning store:
+
+| Decision | Trigger | Action |
+|----------|---------|--------|
+| **Promotion** | confidence ≥ 0.9 + validated + applied ≥ 5 sessions | Propose → permanent rule (human review) |
+| **Merge** | similarity ≥ 0.8 + overlapping tags | Propose merged entry (human review) |
+| **Contradiction** | same tag, opposite guidance, topically similar | Flag — present both, store resolution |
+| **Refinement** | accuracy < 0.5 + confidence < 0.5 + used ≥ 3x | Flag `needs_refinement` |
+| **Pattern** | same failure_type ≥ 3x | Propose candidate pattern entry |
+| **Stale archive** | unused 30d + confidence < 0.3 | Move to `_archive.yaml` (recoverable) |
+
+Proposals land in `~/.claude/learnings/_proposals.yaml`. Every decision is
+appended to `~/.claude/learnings/_decisions.yaml` for audit. Only archival
+mutates the store, and it is reversible (`_archive.yaml`).
+
 ## Hooks
 
 | Event | Script | Purpose |

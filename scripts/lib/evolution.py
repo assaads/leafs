@@ -371,7 +371,7 @@ def run_evolution(tier_dir, now=None, archive=True, config=None):
     try:
         proposals += propose_merges(
             tier_dir,
-            threshold=cfg.get("evolution_merge_threshold", 0.8), now=today)
+            threshold=cfg.get("evolve_merge_threshold", 0.8), now=today)
     except Exception:
         pass
     try:

@@ -174,3 +174,18 @@ class TestAgentTargetsConfig:
         """Docker domain should map to docker-specialist."""
         targets = CONFIG_DEFAULTS["agent_targets"]
         assert "docker-specialist" in targets.get("docker", [])
+
+
+class TestEvolutionConfigDefaults:
+    """Verify the evolution control-plane config keys exist with expected defaults."""
+
+    def test_evolution_config_keys_have_expected_defaults(self):
+        """All evolution control-plane keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["evolve_enabled"] is True
+        assert CONFIG_DEFAULTS["evolve_interval_seconds"] == 300
+        assert CONFIG_DEFAULTS["evolve_promotion_confidence"] == 0.9
+        assert CONFIG_DEFAULTS["evolve_promotion_sessions"] == 5
+        assert CONFIG_DEFAULTS["evolve_merge_threshold"] == 0.8
+        assert CONFIG_DEFAULTS["evolve_pattern_min"] == 3
+        assert CONFIG_DEFAULTS["evolution_stale_days"] == 30
+        assert CONFIG_DEFAULTS["evolution_stale_min_confidence"] == 0.3
