@@ -199,6 +199,13 @@ def score_learning(learning, active_domains=None, current_scope=None):
     elif ltype == "bugfix":
         score += 0.1
 
+    # v4 governance: quality bonus (bounded, additive — preserves existing semantics)
+    quality = (learning.get("quality_score") or {}).get("total", 0.5)
+    try:
+        score += float(quality) * 0.5
+    except (TypeError, ValueError):
+        pass
+
     return score
 
 

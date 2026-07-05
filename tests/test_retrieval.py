@@ -198,3 +198,18 @@ class TestConstants:
         """MAX_CHARS_DEFAULT should be reasonable."""
         assert MAX_CHARS_DEFAULT > 100
         assert MAX_CHARS_DEFAULT <= 20000
+
+
+class TestQualityBonus:
+    def test_higher_quality_scores_higher(self):
+        from scripts.lib.retrieval import score_learning
+        base = {"rule": "r", "confidence": 0.8, "tags": ["backend"]}
+        low_q = dict(base, quality_score={"total": 0.1})
+        high_q = dict(base, quality_score={"total": 0.95})
+        assert score_learning(high_q, ["backend"], "project") > \
+               score_learning(low_q, ["backend"], "project")
+
+    def test_missing_quality_does_not_crash(self):
+        from scripts.lib.retrieval import score_learning
+        s = score_learning({"rule": "r", "confidence": 0.5}, ["backend"], None)
+        assert isinstance(s, float)
