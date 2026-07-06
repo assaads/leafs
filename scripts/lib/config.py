@@ -89,6 +89,11 @@ CONFIG_DEFAULTS = {
     # NEW: Step-level attribution
     "attribution_enabled": True,
     "attribution_step_window": 25,
+
+    # NEW: Cross-session analytics
+    "analytics_enabled": True,
+    "analytics_interval_seconds": 3600,
+    "analytics_window_days": 30,
 }
 
 

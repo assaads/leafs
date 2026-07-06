@@ -196,6 +196,30 @@ next correction, `capture.py` attributes to the most recent step + classifies
 the category. Retrieval then prioritizes learnings whose category matches the
 current task's likely failure category.
 
+### Cross-Session Analytics
+
+A throttled background pass (every `analytics_interval_seconds`, default 1h)
+computes aggregates across sessions and stores them in
+`~/.claude/learnings/_analytics.yaml`:
+
+- **Error frequency by category** — `failure_type` and `failure_step_category` counts
+- **Error frequency by technology** — counts per tag/domain ("React: 8, Python: 3")
+- **Coverage gaps** — failure categories with no high-confidence entry → candidate to create
+- **Improvement** — recent vs older success rate (improving / flat / worsening)
+- **Cross-project patterns** — failure types shared across projects → global-propagation candidate
+- **Time saved** — accumulated `metrics.time_saved_min`
+
+Query it from the CLI:
+
+```
+python3 scripts/analytics.py --query "top recurring error types"
+python3 scripts/analytics.py --query "react"
+python3 scripts/analytics.py --query "coverage gaps"
+python3 scripts/analytics.py --json          # full machine-readable dump
+```
+
+Analytics never run on the retrieval path — retrieval stays <100ms.
+
 ## Hooks
 
 | Event | Script | Purpose |

@@ -204,3 +204,20 @@ class TestAttributionConfigDefaults:
         config = load_config()
         assert config["attribution_enabled"] is True
         assert config["attribution_step_window"] == 25
+
+
+class TestAnalyticsConfigDefaults:
+    """Verify the cross-session analytics config keys exist with expected defaults."""
+
+    def test_analytics_config_keys_have_expected_defaults(self):
+        """Cross-session analytics keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["analytics_enabled"] is True
+        assert CONFIG_DEFAULTS["analytics_interval_seconds"] == 3600
+        assert CONFIG_DEFAULTS["analytics_window_days"] == 30
+
+    def test_load_config_exposes_analytics_keys(self):
+        """load_config() should expose the cross-session analytics keys."""
+        config = load_config()
+        assert config["analytics_enabled"] is True
+        assert config["analytics_interval_seconds"] == 3600
+        assert config["analytics_window_days"] == 30
