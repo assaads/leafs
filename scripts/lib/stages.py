@@ -80,8 +80,14 @@ def enforce_stage(learning, thresholds=None, permanent_floor=0.7, now=None):
     """Set learning.stage from data, map to scope, apply Stage-3 floor."""
     stage = learning.get("stage") or compute_stage(learning, thresholds=thresholds)
     learning["stage"] = stage
-    scope = _STAGE_SCOPE.get(stage, "local")
-    learning["scope"] = scope
+    # Stage maps to a scope default, but governance owns preference scope
+    # (preferences may be project OR local per Plan 03). Skip scope override for
+    # preferences so enforce_preference_scope's user->project / local-stays-local
+    # rules survive enforce_stage. Reconciles Plan 07 stage-scope with Plan 03
+    # preference-scope (test_consolidate_preference_downgraded_to_project).
+    if learning.get("type") != "preference":
+        scope = _STAGE_SCOPE.get(stage, "local")
+        learning["scope"] = scope
     if stage == "stage3_permanent":
         try:
             if float(learning.get("confidence", 0.0) or 0.0) < permanent_floor:

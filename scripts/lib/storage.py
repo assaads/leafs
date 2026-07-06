@@ -982,10 +982,14 @@ def consolidate_pending(tier_dir):
         tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
         learning["tags"] = tags
 
-        # v4 governance: quality scoring, one-off detection, preference scope
+        # v4 governance: quality scoring, one-off detection, preference scope, stage.
+        # enforce_stage skips scope-override for preferences so governance's
+        # preference-scope (Plan 03) survives. Order matches Plan 07 Task 3.
         try:
+            from .stages import enforce_stage
             learning = enforce_preference_scope(learning)
             learning = classify(learning)
+            learning = enforce_stage(learning)
         except Exception:
             pass
 

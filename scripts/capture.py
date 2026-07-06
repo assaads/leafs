@@ -447,6 +447,11 @@ def _write_learning(category, confidence, text, file_paths):
             "language_framework": language_framework,
             "timestamp": now,
         },
+        # v4 staged propagation: newly-captured learnings enter at stage0
+        # (provisional). Validation in later sessions promotes them through
+        # stage1/2/3 via stages.enforce_stage at consolidate time.
+        "stage": "stage0_temporary",
+        "validation_history": [],
     }
 
     if file_paths:
