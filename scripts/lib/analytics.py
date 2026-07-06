@@ -7,6 +7,7 @@ Periodic only — never on the retrieval path. Pure functions; never raises.
 
 import json
 import os
+import yaml
 from datetime import datetime, timedelta
 
 _NON_TAG_FILES = ("index.yaml", "pending.yaml", "_uncategorized.yaml",
@@ -18,7 +19,7 @@ _NON_TAG_FILES = ("index.yaml", "pending.yaml", "_uncategorized.yaml",
 def _read_json(path):
     try:
         with open(path) as f:
-            return json.load(f)
+            return yaml.safe_load(f)
     except (FileNotFoundError, ValueError):
         return None
 

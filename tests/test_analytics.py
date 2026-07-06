@@ -91,3 +91,43 @@ class TestCrossProject:
         t2 = _tier(str(tmp_path / "b"), [_e("L2", failure_type="wrong_syntax")])
         cross = an.cross_project_patterns([t1, t2])
         assert "wrong_syntax" in cross
+
+
+class TestRealYamlTier:
+    def test_real_yaml_tier_not_silently_dropped(self, tmp_path):
+        """Real-YAML tier files (unquoted keys, single-quoted block strings) must be
+        parsed and counted, not silently dropped. Mirrors the real
+        ~/.claude/learnings/infra.yaml shape, which is NOT valid JSON. Regression for
+        the json.load -> yaml.safe_load fix in _read_json (JSON-only fixtures masked
+        the bug because json.load parses JSON-format tiers fine).
+        """
+        tier = tmp_path / "infra"
+        tier.mkdir()
+        # Literal real YAML text (NOT json.dump). Unquoted keys + single-quoted
+        # block-style rule: string make this invalid JSON but valid YAML.
+        (tier / "infra.yaml").write_text(
+            "tag: infra\n"
+            "auto: true\n"
+            "learnings:\n"
+            "- id: L003\n"
+            "  rule: 'Loki 3.x removed shared_store and requires delete_request_store'\n"
+            "  type: bugfix\n"
+            "  tags:\n"
+            "  - infra\n"
+            "  - config\n"
+            "  failure_type: wrong_api_or_tool\n"
+            "  confidence: 0.5\n"
+            "  metrics:\n"
+            "    applied_count: 1\n"
+            "    successes: 0\n"
+            "    failures: 1\n"
+            "    time_saved_min: 5\n"
+        )
+        # Precondition: the fixture MUST be real YAML (json.load must fail on it).
+        # This is what guarantees the test catches the bug rather than masking it.
+        import json as _json
+        with pytest.raises(_json.JSONDecodeError):
+            _json.load(open(tier / "infra.yaml"))
+        # The learning's failure_type must be counted, not silently dropped.
+        freq = an.error_frequency_by_category(str(tier))
+        assert freq["failure_type"]["wrong_api_or_tool"] == 1
