@@ -14,9 +14,16 @@ import os
 import sys
 import time
 
-from scripts.lib.storage import global_learnings_dir, project_learnings_dir
-from scripts.lib.config import load_config
-from scripts.lib import analytics
+# Bootstrap — make `lib` importable when invoked as a subprocess from a
+# foreign cwd (Claude's hook system). MUST precede any `from lib...` import.
+# Without this the hook crashes at module-LOAD time with ModuleNotFoundError
+# before main()'s try/except can engage, breaking the user's session on every
+# tool call. (Same fix as capture.py / evolve.py / reward_signals.py / track_steps.py.)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from lib.storage import global_learnings_dir, project_learnings_dir
+from lib.config import load_config
+from lib import analytics
 
 THROTTLE_SECONDS = 3600  # 1h
 
