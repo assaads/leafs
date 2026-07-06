@@ -354,6 +354,18 @@ def normalize_learning(learning):
     sm.setdefault("timestamp", normalized.get("created_at"))
     normalized["session_meta"] = sm
 
+    # v4 staged propagation: stage + validation_history
+    vh = normalized.get("validation_history")
+    if not isinstance(vh, list):
+        normalized["validation_history"] = []
+    # Compute stage from data when not explicitly set
+    if not normalized.get("stage"):
+        try:
+            from scripts.lib.stages import compute_stage
+            normalized["stage"] = compute_stage(normalized)
+        except Exception:
+            normalized.setdefault("stage", "stage0_temporary")
+
     # Ensure scope is valid
     if normalized.get("scope") not in SCOPE_VALUES:
         normalized["scope"] = "user"
@@ -437,6 +449,9 @@ def extend_schema_with_defaults(learning):
         "human_correction": learning.get("human_correction"),
         "resolution": learning.get("resolution"),
         "session_meta": learning.get("session_meta") if isinstance(learning.get("session_meta"), dict) else {},
+        "stage": learning.get("stage", "stage0_temporary"),
+        "validation_history": learning.get("validation_history")
+            if isinstance(learning.get("validation_history"), list) else [],
         # A/B variant tracking (SIA pattern 5)
         "variant_group": learning.get("variant_group"),
         "variant_outcome": learning.get("variant_outcome", "undecided"),

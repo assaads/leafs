@@ -16,6 +16,8 @@ import os
 import shutil
 from datetime import datetime
 
+import yaml
+
 MIGRATION_VERSION = 4
 TRAJECTORY_FIELDS = [
     "task_description", "agent_approach", "failure_point",
@@ -59,6 +61,14 @@ def migrate_learning(learning):
     sm.setdefault("language_framework", None)
     sm.setdefault("timestamp", out.get("created_at") or out.get("created"))
     out["session_meta"] = sm
+    # v4 staged propagation backfill
+    if not isinstance(out.get("validation_history"), list):
+        out["validation_history"] = []
+    try:
+        from scripts.lib.stages import compute_stage
+        out.setdefault("stage", compute_stage(out))
+    except Exception:
+        out.setdefault("stage", "stage0_temporary")
     return out
 
 
@@ -83,10 +93,13 @@ def migrate_config(config):
 
 
 def _read_json(path):
+    # yaml.safe_load parses BOTH JSON and YAML tier files. The store is
+    # mixed-format (some tiers are real YAML: infra.yaml, config.yaml,
+    # pending.yaml); json.load would silently drop those tiers.
     try:
         with open(path) as f:
-            return json.load(f)
-    except (FileNotFoundError, ValueError):
+            return yaml.safe_load(f)
+    except (FileNotFoundError, ValueError, yaml.YAMLError):
         return None
 
 

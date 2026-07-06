@@ -100,3 +100,26 @@ class TestTierMigration:
                 json.dump({"version": 4, "tags": {}}, f)
             result = migrate_tier(ldir, backup=False)
             assert result.get("migrated_count", 0) == 0  # already v4
+
+
+class TestStagesBackfill:
+    def test_normalize_adds_stage_fields(self):
+        from scripts.lib.storage import normalize_learning
+        n = normalize_learning({"id": "L1", "rule": "test"})
+        assert n["stage"] == "stage0_temporary"
+        assert n["validation_history"] == []
+
+    def test_migrate_adds_stage_fields(self):
+        from scripts.migrate_v3_to_v4 import migrate_learning
+        m = migrate_learning({"id": "L1", "rule": "test", "raw_context": "c"})
+        assert m["stage"] == "stage0_temporary"
+        assert m["validation_history"] == []
+
+    def test_normalize_computes_stage_from_existing_validation_history(self):
+        from scripts.lib.storage import normalize_learning
+        vh = [{"session_id": f"s{i}", "project": "p", "reward": "positive", "at": "x"}
+              for i in range(6)]
+        n = normalize_learning({"id": "L1", "rule": "test", "confidence": 0.8,
+                                "validation_history": vh})
+        # 6 sessions + conf 0.8 → stage2
+        assert n["stage"] == "stage2_tested"
