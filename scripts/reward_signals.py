@@ -19,6 +19,7 @@ from lib.config import load_config
 from lib.rewards import (
     classify_signal, detect_duplicate_question, record_reward,
 )
+from lib.stages import record_validation
 
 
 def _state_file():
@@ -77,6 +78,35 @@ def _collect_ids_for_tags(tier_dir, tags, cap):
     return ids
 
 
+def _record_validations(tier_dir, ids, session_id, project, reward):
+    """Stamp a validation_history entry on each attributed learning (deduped)."""
+    target = set(ids)
+    non_tag = ("index.yaml", "pending.yaml", "_uncategorized.yaml", "_archive.yaml",
+               "config.yaml", "leafs-config.yaml", "patterns.yaml",
+               "_proposals.yaml", "_decisions.yaml", "_analytics.yaml")
+    try:
+        files = os.listdir(tier_dir)
+    except OSError:
+        return
+    for fname in files:
+        if not fname.endswith(".yaml") or fname in non_tag:
+            continue
+        path = os.path.join(tier_dir, fname)
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (FileNotFoundError, ValueError):
+            continue
+        changed = False
+        for l in data.get("learnings") or []:
+            if l.get("id") in target:
+                record_validation(l, session_id, project, reward)
+                changed = True
+        if changed:
+            with open(path, "w") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+
+
 def run(raw_stdin):
     """Entry point that takes the raw stdin string (testable)."""
     try:
@@ -115,6 +145,8 @@ def run(raw_stdin):
     g_dir = global_learnings_dir()
     p_dir = project_learnings_dir(os.environ.get("PWD") or None)
 
+    session_id = os.environ.get("LEAFS_SESSION_ID") or os.environ.get("PWD") or "session"
+    project_name = os.path.basename(os.environ.get("PWD") or "") or None
     attributed = 0
     for tier in (p_dir, g_dir):
         if not tier:
@@ -123,6 +155,11 @@ def run(raw_stdin):
         if ids:
             attributed += record_reward(tier, ids, signal[0], delta=delta,
                                         window_size=window)
+            # Record a validation entry per session (advances staged propagation)
+            try:
+                _record_validations(tier, ids, session_id, project_name, signal[0])
+            except Exception:
+                pass
         if attributed >= cap:
             break
 

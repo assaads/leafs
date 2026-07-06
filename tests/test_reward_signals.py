@@ -159,3 +159,22 @@ class TestHookSubprocessContract:
                 assert "Traceback" not in proc.stderr, (
                     f"input={bad!r}: Traceback in stderr:\n{proc.stderr}"
                 )
+
+
+def test_reward_signal_records_validation_history():
+    import os, json, tempfile
+    from unittest import mock
+    from scripts import reward_signals
+    with tempfile.TemporaryDirectory() as tmp:
+        _seed_tier(tmp)
+        state = os.path.join(tmp, ".session_questions.json")
+        with mock.patch.object(reward_signals, "global_learnings_dir", return_value=tmp), \
+             mock.patch.object(reward_signals, "project_learnings_dir", return_value=None), \
+             mock.patch.object(reward_signals, "_state_file", return_value=state), \
+             mock.patch.object(reward_signals, "detect_tags", return_value=["backend"]), \
+             mock.patch.dict("os.environ", {"LEAFS_SESSION_ID": "sess-42"}):
+            reward_signals.run(json.dumps({"prompt": "perfect, thanks"}))
+        with open(os.path.join(tmp, "backend.yaml")) as f:
+            l = json.load(f)["learnings"][0]
+        assert any(v.get("session_id") == "sess-42"
+                   for v in l.get("validation_history", []))
