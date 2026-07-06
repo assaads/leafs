@@ -1,0 +1,93 @@
+"""Tests for cross-session analytics (lib/analytics.py)."""
+
+import os
+import json
+import tempfile
+import pytest
+from scripts.lib import analytics as an
+
+
+def _tier(tmp, entries, tag="backend"):
+    os.makedirs(tmp, exist_ok=True)
+    with open(os.path.join(tmp, f"{tag}.yaml"), "w") as f:
+        json.dump({"tag": tag, "learnings": entries}, f)
+    with open(os.path.join(tmp, "index.yaml"), "w") as f:
+        json.dump({"version": 4, "tags": {tag: {"file": f"{tag}.yaml"}}}, f)
+    return tmp
+
+
+def _e(lid, **kw):
+    base = {"id": lid, "rule": f"r{lid}", "tags": ["backend"], "confidence": 0.5,
+            "metrics": {"applied_count": 0, "successes": 0, "failures": 0,
+                        "time_saved_min": 0}}
+    base.update(kw)
+    return base
+
+
+class TestFrequency:
+    def test_by_failure_type(self, tmp_path):
+        tier = _tier(str(tmp_path), [
+            _e("L1", failure_type="wrong_api_or_tool"),
+            _e("L2", failure_type="wrong_api_or_tool"),
+            _e("L3", failure_type="wrong_syntax"),
+        ])
+        freq = an.error_frequency_by_category(tier)
+        assert freq["failure_type"]["wrong_api_or_tool"] == 2
+        assert freq["failure_type"]["wrong_syntax"] == 1
+
+    def test_by_step_category(self, tmp_path):
+        tier = _tier(str(tmp_path), [
+            _e("L1", failure_step_category="tool_misuse"),
+            _e("L2", failure_step_category="planning_error"),
+        ])
+        freq = an.error_frequency_by_category(tier)
+        assert freq["failure_step_category"]["tool_misuse"] == 1
+
+    def test_by_technology(self, tmp_path):
+        tier = _tier(str(tmp_path), [
+            _e("L1", tags=["backend", "database"]),
+            _e("L2", tags=["backend"]),
+        ])
+        freq = an.error_frequency_by_technology(tier)
+        assert freq["backend"] == 2
+        assert freq["database"] == 1
+
+
+class TestCoverageGaps:
+    def test_flags_category_with_failures_no_high_conf_entry(self, tmp_path):
+        tier = _tier(str(tmp_path), [
+            _e("L1", failure_type="wrong_api_or_tool", confidence=0.3,
+               metrics={"applied_count": 3, "successes": 0, "failures": 3, "time_saved_min": 0}),
+        ])
+        gaps = an.coverage_gaps(tier)
+        assert "wrong_api_or_tool" in gaps
+
+    def test_no_gap_when_high_confidence_entry_exists(self, tmp_path):
+        tier = _tier(str(tmp_path), [
+            _e("L1", failure_type="wrong_api_or_tool", confidence=0.85,
+               metrics={"applied_count": 3, "successes": 1, "failures": 2, "time_saved_min": 0}),
+        ])
+        gaps = an.coverage_gaps(tier)
+        assert "wrong_api_or_tool" not in gaps
+
+
+class TestImprovement:
+    def test_returns_recent_vs_older_success_rate(self, tmp_path):
+        from datetime import datetime, timedelta
+        recent = (datetime.utcnow() - timedelta(days=5)).strftime("%Y-%m-%d")
+        old = (datetime.utcnow() - timedelta(days=60)).strftime("%Y-%m-%d")
+        tier = _tier(str(tmp_path), [
+            _e("L1", created=old, metrics={"applied_count": 4, "successes": 1, "failures": 3, "time_saved_min": 0}),
+            _e("L2", created=recent, metrics={"applied_count": 4, "successes": 3, "failures": 1, "time_saved_min": 0}),
+        ])
+        imp = an.improvement(tier, window_days=30)
+        assert imp["recent_success_rate"] > imp["older_success_rate"]
+        assert imp["direction"] == "improving"
+
+
+class TestCrossProject:
+    def test_flags_shared_failure_type_across_tiers(self, tmp_path):
+        t1 = _tier(str(tmp_path / "a"), [_e("L1", failure_type="wrong_syntax")])
+        t2 = _tier(str(tmp_path / "b"), [_e("L2", failure_type="wrong_syntax")])
+        cross = an.cross_project_patterns([t1, t2])
+        assert "wrong_syntax" in cross
