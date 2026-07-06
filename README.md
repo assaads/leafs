@@ -176,6 +176,26 @@ Proposals land in `~/.claude/learnings/_proposals.yaml`. Every decision is
 appended to `~/.claude/learnings/_decisions.yaml` for audit. Only archival
 mutates the store, and it is reversible (`_archive.yaml`).
 
+### Step-Level Failure Attribution
+
+When a correction is captured, LeaFS attributes it to the most recent step in
+the agent's tool-call chain and categorizes *where* the reasoning went wrong:
+
+| Category | Example trigger |
+|----------|-----------------|
+| `requirements_misunderstanding` | "you misunderstood", "not what I asked" |
+| `planning_error` | "wrong approach", "should have" |
+| `execution_error` | "typo", "right idea but", "off by" |
+| `knowledge_gap` | "didn't know about", "missing context" |
+| `tool_misuse` | "wrong function", "deprecated", "used the wrong" |
+| `style_convention_violation` | "convention", "naming", "lint" |
+
+Distinct from `failure_type` (WHAT was wrong): `failure_step_category` is WHERE.
+A `PostToolUse` hook (`track_steps.py`) keeps a capped session step-log; at the
+next correction, `capture.py` attributes to the most recent step + classifies
+the category. Retrieval then prioritizes learnings whose category matches the
+current task's likely failure category.
+
 ## Hooks
 
 | Event | Script | Purpose |

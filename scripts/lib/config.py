@@ -85,6 +85,10 @@ CONFIG_DEFAULTS = {
     "evolve_pattern_min": 3,
     "evolution_stale_days": 30,
     "evolution_stale_min_confidence": 0.3,
+
+    # NEW: Step-level attribution
+    "attribution_enabled": True,
+    "attribution_step_window": 25,
 }
 
 

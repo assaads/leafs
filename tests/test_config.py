@@ -189,3 +189,18 @@ class TestEvolutionConfigDefaults:
         assert CONFIG_DEFAULTS["evolve_pattern_min"] == 3
         assert CONFIG_DEFAULTS["evolution_stale_days"] == 30
         assert CONFIG_DEFAULTS["evolution_stale_min_confidence"] == 0.3
+
+
+class TestAttributionConfigDefaults:
+    """Verify the step-attribution config keys exist with expected defaults."""
+
+    def test_attribution_config_keys_have_expected_defaults(self):
+        """Step-level attribution keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["attribution_enabled"] is True
+        assert CONFIG_DEFAULTS["attribution_step_window"] == 25
+
+    def test_load_config_exposes_attribution_keys(self):
+        """load_config() should expose the step-attribution keys."""
+        config = load_config()
+        assert config["attribution_enabled"] is True
+        assert config["attribution_step_window"] == 25
