@@ -361,7 +361,7 @@ def normalize_learning(learning):
     # Compute stage from data when not explicitly set
     if not normalized.get("stage"):
         try:
-            from scripts.lib.stages import compute_stage
+            from .stages import compute_stage  # relative: works in hook ctx (lib.storage) AND tests (scripts.lib.storage)
             normalized["stage"] = compute_stage(normalized)
         except Exception:
             normalized.setdefault("stage", "stage0_temporary")
