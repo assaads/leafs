@@ -213,3 +213,30 @@ class TestQualityBonus:
         from scripts.lib.retrieval import score_learning
         s = score_learning({"rule": "r", "confidence": 0.5}, ["backend"], None)
         assert isinstance(s, float)
+
+
+class TestFailureCategoryBonus:
+    def test_matching_category_scores_higher(self):
+        from scripts.lib.retrieval import score_learning
+        base = {"rule": "r", "confidence": 0.8, "tags": ["backend"]}
+        no_cat = dict(base)
+        with_cat = dict(base, failure_step_category="tool_misuse")
+        assert score_learning(with_cat, ["backend"], "project",
+                              current_failure_category="tool_misuse") > \
+               score_learning(no_cat, ["backend"], "project",
+                              current_failure_category="tool_misuse")
+
+    def test_no_current_category_no_bonus(self):
+        from scripts.lib.retrieval import score_learning
+        s = score_learning({"rule": "r", "confidence": 0.8, "failure_step_category": "x"},
+                           ["backend"], None)
+        assert isinstance(s, float)
+
+    def test_mismatched_category_no_bonus(self):
+        from scripts.lib.retrieval import score_learning
+        base = {"rule": "r", "confidence": 0.8, "tags": ["backend"]}
+        same = score_learning(dict(base, failure_step_category="tool_misuse"),
+                              ["backend"], "project", current_failure_category="tool_misuse")
+        diff = score_learning(dict(base, failure_step_category="planning_error"),
+                              ["backend"], "project", current_failure_category="tool_misuse")
+        assert same > diff

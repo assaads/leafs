@@ -141,13 +141,16 @@ def _collect_learnings_from_tier(tier_dir, learnings, active_domains, current_sc
             learnings.append(learning)
 
 
-def score_learning(learning, active_domains=None, current_scope=None):
+def score_learning(learning, active_domains=None, current_scope=None,
+                   current_failure_category=None):
     """Score a learning for relevance.
 
     Args:
         learning: Learning dict
         active_domains: List of active domains
         current_scope: Current scope context
+        current_failure_category: Optional v4 step-attribution category from
+            the active session; a matching learning gets a ranking bonus.
 
     Returns:
         Numeric score (higher = more relevant)
@@ -205,6 +208,11 @@ def score_learning(learning, active_domains=None, current_scope=None):
         score += float(quality) * 0.5
     except (TypeError, ValueError):
         pass
+
+    # v4 step-attribution: bonus when the learning's failure category matches
+    # the session's likely current failure category.
+    if current_failure_category and learning.get("failure_step_category") == current_failure_category:
+        score += 0.5
 
     return score
 
