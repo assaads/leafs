@@ -20,7 +20,7 @@ def _read_json(path):
     try:
         with open(path) as f:
             return yaml.safe_load(f)
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError, yaml.YAMLError):
         return None
 
 

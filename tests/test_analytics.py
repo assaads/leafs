@@ -166,3 +166,28 @@ class TestPersistAndQuery:
         an.run_analytics(tier, now="2026-07-05")
         result = an.query(tier, "coverage gaps")
         assert "wrong_api_or_tool" in result
+
+
+class TestNeverBlocksOnCorruptYaml:
+    def test_corrupt_analytics_yaml_returns_empty_not_raise(self, tmp_path):
+        """A corrupt _analytics.yaml (hand-edited or partially-written) must NOT
+        crash load_analytics/query. The module's docstring states 'never raises'
+        and README #7 is the never-block rule. Regression for the missing
+        yaml.YAMLError in the _read_json except tuple: yaml.safe_load raises
+        yaml.YAMLError on corrupt YAML, which is NOT a ValueError subclass, so
+        the prior (FileNotFoundError, ValueError) tuple let it propagate.
+        """
+        tier = tmp_path / "tier"
+        tier.mkdir()
+        # Corrupt YAML that yaml.safe_load rejects (verified to raise
+        # yaml.parser.ParserError, a yaml.YAMLError subclass).
+        corrupt = ": not valid: yaml: ]["
+        import yaml as _yaml
+        with pytest.raises(_yaml.YAMLError):
+            _yaml.safe_load(corrupt)  # precondition: fixture is genuinely corrupt
+        (tier / "_analytics.yaml").write_text(corrupt)
+        # load_analytics must return its safe default ({}) — not raise.
+        assert an.load_analytics(str(tier)) == {}
+        # query must return its no-analytics message — not raise.
+        result = an.query(str(tier), "top recurring")
+        assert "No analytics yet" in result
