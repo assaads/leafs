@@ -220,6 +220,24 @@ python3 scripts/analytics.py --json          # full machine-readable dump
 
 Analytics never run on the retrieval path — retrieval stays <100ms.
 
+### Staged Propagation
+
+New learnings enter at **Stage 0** and earn wider reach by being validated in
+real sessions (not by time):
+
+| Stage | Reach | Gate |
+|-------|-------|------|
+| `stage0_temporary` | session-only (local) | new; confidence 0.3 |
+| `stage1_validated` | project | ≥2 validating sessions + confidence > 0.5 |
+| `stage2_tested` | global (cross-project, overlapping tech tags) | ≥5 sessions + confidence > 0.7 |
+| `stage3_permanent` | global rule, **permanent floor 0.7** | ≥10 sessions + ≥3 projects + confidence > 0.9 |
+
+Each reward signal attributed to an entry also records a `validation_history`
+entry (one per session). A throttled `PostToolUse` hook (`promote_stages.py`)
+recomputes stages, maps stage→scope (so retrieval reach expands automatically),
+and writes promotion proposals to `_proposals.yaml`. Stage 2+ promotions are
+flagged for human review unless `auto_propagate: true` (default false).
+
 ## Hooks
 
 | Event | Script | Purpose |

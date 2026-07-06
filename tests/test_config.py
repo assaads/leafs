@@ -221,3 +221,36 @@ class TestAnalyticsConfigDefaults:
         assert config["analytics_enabled"] is True
         assert config["analytics_interval_seconds"] == 3600
         assert config["analytics_window_days"] == 30
+
+
+class TestStagedPropagationConfigDefaults:
+    """Verify the staged-propagation config keys exist with expected defaults."""
+
+    def test_staged_propagation_config_keys_have_expected_defaults(self):
+        """Staged-propagation keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["auto_propagate"] is False
+        assert CONFIG_DEFAULTS["promote_interval_seconds"] == 600
+        assert CONFIG_DEFAULTS["stage0_confidence"] == 0.3
+        assert CONFIG_DEFAULTS["stage1_sessions"] == 2
+        assert CONFIG_DEFAULTS["stage1_confidence"] == 0.5
+        assert CONFIG_DEFAULTS["stage2_sessions"] == 5
+        assert CONFIG_DEFAULTS["stage2_confidence"] == 0.7
+        assert CONFIG_DEFAULTS["stage3_sessions"] == 10
+        assert CONFIG_DEFAULTS["stage3_projects"] == 3
+        assert CONFIG_DEFAULTS["stage3_confidence"] == 0.9
+        assert CONFIG_DEFAULTS["permanent_floor"] == 0.7
+
+    def test_load_config_exposes_staged_propagation_keys(self):
+        """load_config() should expose the staged-propagation keys."""
+        config = load_config()
+        assert config["auto_propagate"] is False
+        assert config["promote_interval_seconds"] == 600
+        assert config["stage0_confidence"] == 0.3
+        assert config["stage1_sessions"] == 2
+        assert config["stage1_confidence"] == 0.5
+        assert config["stage2_sessions"] == 5
+        assert config["stage2_confidence"] == 0.7
+        assert config["stage3_sessions"] == 10
+        assert config["stage3_projects"] == 3
+        assert config["stage3_confidence"] == 0.9
+        assert config["permanent_floor"] == 0.7

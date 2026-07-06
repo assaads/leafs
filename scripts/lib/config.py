@@ -94,6 +94,19 @@ CONFIG_DEFAULTS = {
     "analytics_enabled": True,
     "analytics_interval_seconds": 3600,
     "analytics_window_days": 30,
+
+    # NEW: Staged propagation
+    "auto_propagate": False,
+    "promote_interval_seconds": 600,
+    "stage0_confidence": 0.3,
+    "stage1_sessions": 2,
+    "stage1_confidence": 0.5,
+    "stage2_sessions": 5,
+    "stage2_confidence": 0.7,
+    "stage3_sessions": 10,
+    "stage3_projects": 3,
+    "stage3_confidence": 0.9,
+    "permanent_floor": 0.7,
 }
 
 
