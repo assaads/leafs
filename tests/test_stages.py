@@ -94,3 +94,37 @@ class TestDistinctCounters:
     def test_distinct_projects(self):
         vh = [_vh_entry("s1", "p1"), _vh_entry("s2", "p2")]
         assert distinct_projects(vh) == 2
+
+
+class TestPromotionProposals:
+    def test_proposes_stage1_for_two_session_entry(self, tmp_path):
+        import os, json
+        from scripts.lib import stages
+        tier = str(tmp_path)
+        os.makedirs(tier, exist_ok=True)
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [{
+                "id": "L1", "rule": "r", "tags": ["backend"],
+                "confidence": 0.6, "stage": "stage0_temporary",
+                "validation_history": [_vh_entry("s1"), _vh_entry("s2")],
+            }]}, f)
+        with open(os.path.join(tier, "index.yaml"), "w") as f:
+            json.dump({"version": 4, "tags": {"backend": {"file": "backend.yaml"}}}, f)
+        proposals = stages.promotion_proposals(tier, now="2026-07-05")
+        assert any(p["to_stage"] == "stage1_validated" and "L1" in p["ids"]
+                   for p in proposals)
+
+    def test_no_proposal_when_already_at_earned_stage(self, tmp_path):
+        import os, json
+        from scripts.lib import stages
+        tier = str(tmp_path)
+        os.makedirs(tier, exist_ok=True)
+        with open(os.path.join(tier, "backend.yaml"), "w") as f:
+            json.dump({"tag": "backend", "learnings": [{
+                "id": "L1", "rule": "r", "tags": ["backend"],
+                "confidence": 0.3, "stage": "stage0_temporary",
+                "validation_history": [],
+            }]}, f)
+        with open(os.path.join(tier, "index.yaml"), "w") as f:
+            json.dump({"version": 4, "tags": {"backend": {"file": "backend.yaml"}}}, f)
+        assert stages.promotion_proposals(tier) == []

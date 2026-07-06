@@ -95,3 +95,51 @@ def enforce_stage(learning, thresholds=None, permanent_floor=0.7, now=None):
         except (TypeError, ValueError):
             learning["confidence"] = permanent_floor
     return learning
+
+
+_STAGE_ORDER = {s: i for i, s in enumerate(STAGE_VALUES)}
+
+
+def promotion_proposals(tier_dir, thresholds=None, now=None):
+    """Propose promotion for entries whose earned stage exceeds their stored stage.
+
+    Walks tag files. Returns proposals; does NOT mutate.
+    """
+    import json, os
+    today = now or "2026-07-05"
+    proposals = []
+    non_tag = ("index.yaml", "pending.yaml", "_uncategorized.yaml",
+               "_archive.yaml", "config.yaml", "leafs-config.yaml",
+               "patterns.yaml", "_proposals.yaml", "_decisions.yaml",
+               "_analytics.yaml")
+    try:
+        files = os.listdir(tier_dir)
+    except OSError:
+        return proposals
+    for fname in sorted(files):
+        if not fname.endswith(".yaml") or fname in non_tag:
+            continue
+        try:
+            with open(os.path.join(tier_dir, fname)) as f:
+                data = json.load(f)
+        except (FileNotFoundError, ValueError):
+            continue
+        for l in data.get("learnings") or []:
+            if not isinstance(l, dict):
+                continue
+            current = l.get("stage", "stage0_temporary")
+            earned = compute_stage(l, thresholds=thresholds)
+            if _STAGE_ORDER.get(earned, 0) > _STAGE_ORDER.get(current, 0):
+                needs_review = _STAGE_ORDER[earned] >= 2  # stage2+
+                proposals.append({
+                    "type": "stage_promotion",
+                    "ids": [l.get("id")],
+                    "from_stage": current,
+                    "to_stage": earned,
+                    "reason": f"earned via {distinct_sessions(_vh(l))} sessions, "
+                              f"confidence {float(l.get('confidence', 0)):.2f}",
+                    "needs_review": needs_review,
+                    "severity": "warn" if needs_review else "info",
+                    "created": today,
+                })
+    return proposals
