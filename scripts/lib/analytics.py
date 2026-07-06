@@ -149,3 +149,76 @@ def compute_analytics(tier_dir, project_tiers=None, window_days=30, now=None):
         "cross_project_patterns": cross_project_patterns(all_tiers),
         "time_saved_min": sum(time_saved_total(t) for t in all_tiers),
     }
+
+
+def _analytics_path(tier_dir):
+    return os.path.join(tier_dir, "_analytics.yaml")
+
+
+def load_analytics(tier_dir):
+    data = _read_json(_analytics_path(tier_dir))
+    return data if isinstance(data, dict) else {}
+
+
+def save_analytics(tier_dir, analytics):
+    path = _analytics_path(tier_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(analytics, f, indent=2, ensure_ascii=False)
+
+
+def run_analytics(tier_dir, project_tiers=None, window_days=30, now=None,
+                  persist=True):
+    analytics = compute_analytics(tier_dir, project_tiers=project_tiers,
+                                  window_days=window_days, now=now)
+    if persist:
+        try:
+            save_analytics(tier_dir, analytics)
+        except Exception:
+            pass
+    return analytics
+
+
+def query(tier_dir, q):
+    """Answer a free-text query against the cached analytics file.
+
+    Keyword-routed: 'top'/'recurring' → frequency ranking; 'gap'/'coverage'
+    → coverage gaps; 'trend'/'improv' → improvement block; otherwise if the
+    query matches a known technology/category, filter; else full report.
+    """
+    a = load_analytics(tier_dir)
+    if not a:
+        return "No analytics yet. Run: python3 scripts/analytics.py --compute"
+    ql = (q or "").lower()
+
+    if "top" in ql or "recurring" in ql:
+        freq = a.get("error_frequency", {}).get("failure_type", {})
+        ranked = sorted(freq.items(), key=lambda kv: kv[1], reverse=True)
+        lines = [f"Top recurring failure types:"]
+        lines += [f"  {k}: {v}x" for k, v in ranked[:5]]
+        return "\n".join(lines) or "No failure-type data."
+
+    if "gap" in ql or "coverage" in ql:
+        gaps = a.get("coverage_gaps", [])
+        if not gaps:
+            return "No coverage gaps — every failure category has a high-confidence entry."
+        return "Coverage gaps (failures with no high-confidence entry):\n  " + "\n  ".join(gaps)
+
+    if "trend" in ql or "improv" in ql:
+        imp = a.get("improvement", {})
+        return (f"Improvement: {imp.get('direction', 'unknown')} "
+                f"(recent {imp.get('recent_success_rate', 0):.2f} vs "
+                f"older {imp.get('older_success_rate', 0):.2f})")
+
+    # Technology/category filter
+    tech = a.get("error_frequency_by_technology", {})
+    ft = a.get("error_frequency", {}).get("failure_type", {})
+    hits = []
+    for key, val in {**tech, **ft}.items():
+        if ql and ql in key.lower():
+            hits.append(f"{key}: {val}")
+    if hits:
+        return f"Matches for '{q}':\n  " + "\n  ".join(hits)
+
+    # Full report fallback
+    return json.dumps(a, indent=2)

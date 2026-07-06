@@ -131,3 +131,38 @@ class TestRealYamlTier:
         # The learning's failure_type must be counted, not silently dropped.
         freq = an.error_frequency_by_category(str(tier))
         assert freq["failure_type"]["wrong_api_or_tool"] == 1
+
+
+class TestPersistAndQuery:
+    def test_save_and_load(self, tmp_path):
+        tier = _tier(str(tmp_path), [_e("L1", failure_type="wrong_syntax")])
+        an.run_analytics(tier, now="2026-07-05")
+        loaded = an.load_analytics(tier)
+        assert loaded["computed_at"] == "2026-07-05"
+        assert "error_frequency" in loaded
+
+    def test_query_top_recurring(self, tmp_path):
+        tier = _tier(str(tmp_path), [
+            _e("L1", failure_type="wrong_api_or_tool"),
+            _e("L2", failure_type="wrong_api_or_tool"),
+            _e("L3", failure_type="wrong_api_or_tool"),
+            _e("L4", failure_type="wrong_syntax"),
+        ])
+        an.run_analytics(tier, now="2026-07-05")
+        result = an.query(tier, "top recurring error types")
+        assert "wrong_api_or_tool" in result
+
+    def test_query_filter_by_tech(self, tmp_path):
+        tier = _tier(str(tmp_path), [_e("L1", tags=["react"])])
+        an.run_analytics(tier, now="2026-07-05")
+        result = an.query(tier, "react")
+        assert "react" in result.lower()
+
+    def test_query_coverage_gaps(self, tmp_path):
+        tier = _tier(str(tmp_path), [
+            _e("L1", failure_type="wrong_api_or_tool", confidence=0.2,
+               metrics={"applied_count": 2, "successes": 0, "failures": 2, "time_saved_min": 0}),
+        ])
+        an.run_analytics(tier, now="2026-07-05")
+        result = an.query(tier, "coverage gaps")
+        assert "wrong_api_or_tool" in result
