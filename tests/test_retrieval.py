@@ -198,3 +198,45 @@ class TestConstants:
         """MAX_CHARS_DEFAULT should be reasonable."""
         assert MAX_CHARS_DEFAULT > 100
         assert MAX_CHARS_DEFAULT <= 20000
+
+
+class TestQualityBonus:
+    def test_higher_quality_scores_higher(self):
+        from scripts.lib.retrieval import score_learning
+        base = {"rule": "r", "confidence": 0.8, "tags": ["backend"]}
+        low_q = dict(base, quality_score={"total": 0.1})
+        high_q = dict(base, quality_score={"total": 0.95})
+        assert score_learning(high_q, ["backend"], "project") > \
+               score_learning(low_q, ["backend"], "project")
+
+    def test_missing_quality_does_not_crash(self):
+        from scripts.lib.retrieval import score_learning
+        s = score_learning({"rule": "r", "confidence": 0.5}, ["backend"], None)
+        assert isinstance(s, float)
+
+
+class TestFailureCategoryBonus:
+    def test_matching_category_scores_higher(self):
+        from scripts.lib.retrieval import score_learning
+        base = {"rule": "r", "confidence": 0.8, "tags": ["backend"]}
+        no_cat = dict(base)
+        with_cat = dict(base, failure_step_category="tool_misuse")
+        assert score_learning(with_cat, ["backend"], "project",
+                              current_failure_category="tool_misuse") > \
+               score_learning(no_cat, ["backend"], "project",
+                              current_failure_category="tool_misuse")
+
+    def test_no_current_category_no_bonus(self):
+        from scripts.lib.retrieval import score_learning
+        s = score_learning({"rule": "r", "confidence": 0.8, "failure_step_category": "x"},
+                           ["backend"], None)
+        assert isinstance(s, float)
+
+    def test_mismatched_category_no_bonus(self):
+        from scripts.lib.retrieval import score_learning
+        base = {"rule": "r", "confidence": 0.8, "tags": ["backend"]}
+        same = score_learning(dict(base, failure_step_category="tool_misuse"),
+                              ["backend"], "project", current_failure_category="tool_misuse")
+        diff = score_learning(dict(base, failure_step_category="planning_error"),
+                              ["backend"], "project", current_failure_category="tool_misuse")
+        assert same > diff

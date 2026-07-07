@@ -121,6 +121,123 @@ Capture (Hooks) → Storage (Tag-Indexed YAML) → Retrieval (SessionStart Hook)
 
 Questions (messages with `?`) are excluded to avoid false positives.
 
+### Implicit Reward Signals
+
+LeaFS also learns from *implicit* signals — no explicit "remember:" needed.
+Each user message is scanned for reward signals:
+
+**Negative** (lowers confidence, bumps failures):
+- Correction words: "no", "wrong", "actually", "try again", "that's not right"
+- "You already told me this" (retrieval gave irrelevant context)
+- Duplicate / near-identical question in the same session (prior answer unhelpful)
+
+**Positive** (raises confidence, bumps successes):
+- "thanks", "perfect", "that works", "great", "looks good", "shipped"
+
+Signals are attributed to the learnings whose tags match the current prompt
+(cap 5 per message) and adjust confidence by ±`reward_confidence_delta`
+(default 0.05, clamped 0..1). Each signal appends to the learning's
+`reward_window` (capped at 10) so `dynamic_accuracy` tracks recent
+performance. Disable with `rewards_enabled: false` in the config.
+
+### Data Governance
+
+Not every correction is worth remembering. At consolidation each learning is:
+
+- **Quality-scored** on specificity, generality, clarity, verifiability (0..1).
+  Below `governance_quality_threshold` (default 0.4) it's flagged `low_quality`.
+- **One-off detected** — rules tied to a specific version / absolute path / line
+  number with no generalizable principle are forced to `scope: local`
+  (`session-only` tag) so they never propagate.
+- **Preference-scoped** — `type: preference` entries are clamped to project/local;
+  preferences never go global.
+- **Secret-redacted** — credentials / tokens in any text field (incl. trajectory
+  fields) are replaced with `[REDACTED]`.
+- **Deduped** — a new entry >0.9 similar to an existing one reinforces it instead
+  of creating a duplicate.
+
+Retrieval ranking folds `quality_score.total` into the relevance score.
+
+### Automated Evolution Control Plane
+
+A throttled background pass (every `evolve_interval_seconds`, default 300s)
+makes six automated decisions on the learning store:
+
+| Decision | Trigger | Action |
+|----------|---------|--------|
+| **Promotion** | confidence ≥ 0.9 + validated + applied ≥ 5 sessions | Propose → permanent rule (human review) |
+| **Merge** | similarity ≥ 0.8 + overlapping tags | Propose merged entry (human review) |
+| **Contradiction** | same tag, opposite guidance, topically similar | Flag — present both, store resolution |
+| **Refinement** | accuracy < 0.5 + confidence < 0.5 + used ≥ 3x | Flag `needs_refinement` |
+| **Pattern** | same failure_type ≥ 3x | Propose candidate pattern entry |
+| **Stale archive** | unused 30d + confidence < 0.3 | Move to `_archive.yaml` (recoverable) |
+
+Proposals land in `~/.claude/learnings/_proposals.yaml`. Every decision is
+appended to `~/.claude/learnings/_decisions.yaml` for audit. Only archival
+mutates the store, and it is reversible (`_archive.yaml`).
+
+### Step-Level Failure Attribution
+
+When a correction is captured, LeaFS attributes it to the most recent step in
+the agent's tool-call chain and categorizes *where* the reasoning went wrong:
+
+| Category | Example trigger |
+|----------|-----------------|
+| `requirements_misunderstanding` | "you misunderstood", "not what I asked" |
+| `planning_error` | "wrong approach", "should have" |
+| `execution_error` | "typo", "right idea but", "off by" |
+| `knowledge_gap` | "didn't know about", "missing context" |
+| `tool_misuse` | "wrong function", "deprecated", "used the wrong" |
+| `style_convention_violation` | "convention", "naming", "lint" |
+
+Distinct from `failure_type` (WHAT was wrong): `failure_step_category` is WHERE.
+A `PostToolUse` hook (`track_steps.py`) keeps a capped session step-log; at the
+next correction, `capture.py` attributes to the most recent step + classifies
+the category. Retrieval then prioritizes learnings whose category matches the
+current task's likely failure category.
+
+### Cross-Session Analytics
+
+A throttled background pass (every `analytics_interval_seconds`, default 1h)
+computes aggregates across sessions and stores them in
+`~/.claude/learnings/_analytics.yaml`:
+
+- **Error frequency by category** — `failure_type` and `failure_step_category` counts
+- **Error frequency by technology** — counts per tag/domain ("React: 8, Python: 3")
+- **Coverage gaps** — failure categories with no high-confidence entry → candidate to create
+- **Improvement** — recent vs older success rate (improving / flat / worsening)
+- **Cross-project patterns** — failure types shared across projects → global-propagation candidate
+- **Time saved** — accumulated `metrics.time_saved_min`
+
+Query it from the CLI:
+
+```
+python3 scripts/analytics.py --query "top recurring error types"
+python3 scripts/analytics.py --query "react"
+python3 scripts/analytics.py --query "coverage gaps"
+python3 scripts/analytics.py --json          # full machine-readable dump
+```
+
+Analytics never run on the retrieval path — retrieval stays <100ms.
+
+### Staged Propagation
+
+New learnings enter at **Stage 0** and earn wider reach by being validated in
+real sessions (not by time):
+
+| Stage | Reach | Gate |
+|-------|-------|------|
+| `stage0_temporary` | session-only (local) | new; confidence 0.3 |
+| `stage1_validated` | project | ≥2 validating sessions + confidence > 0.5 |
+| `stage2_tested` | global (cross-project, overlapping tech tags) | ≥5 sessions + confidence > 0.7 |
+| `stage3_permanent` | global rule, **permanent floor 0.7** | ≥10 sessions + ≥3 projects + confidence > 0.9 |
+
+Each reward signal attributed to an entry also records a `validation_history`
+entry (one per session). A throttled `PostToolUse` hook (`promote_stages.py`)
+recomputes stages, maps stage→scope (so retrieval reach expands automatically),
+and writes promotion proposals to `_proposals.yaml`. Stage 2+ promotions are
+flagged for human review unless `auto_propagate: true` (default false).
+
 ## Hooks
 
 | Event | Script | Purpose |
@@ -151,20 +268,44 @@ Questions (messages with `?`) are excluded to avoid false positives.
 
 ## Learning Format
 
-Each learning stored with type, scope, and actionable rule:
+Each learning stores a v4 trajectory record — the structured context of the
+learning event — alongside the actionable rule:
 
 ```json
 {
   "id": "L001",
-  "rule": "Use http client instead of fetch",
+  "rule": "Use httpx instead of requests for internal services",
   "type": "preference",
   "tags": ["backend"],
   "scope": "project",
-  "scope_detail": "api",
   "confidence": 0.85,
-  "raw_context": "no dont use fetch in routes.py, use the http client instead"
+  "task_description": null,
+  "agent_approach": null,
+  "failure_point": null,
+  "failure_type": "wrong_api_or_tool",
+  "human_correction": "no, don't use requests, use the http client",
+  "resolution": "Switched to httpx client",
+  "session_meta": {
+    "agent_type": "claude-code",
+    "project": "leafs",
+    "language_framework": "python",
+    "timestamp": "2026-07-05T00:00:00Z"
+  }
 }
 ```
+
+`failure_type` is a closed taxonomy:
+
+| Value | Meaning |
+|-------|---------|
+| `wrong_approach` | Strategy/steps chosen were wrong from the start |
+| `wrong_api_or_tool` | Right task, wrong API/library/tool |
+| `wrong_syntax` | Right tool, syntax/usage error |
+| `wrong_assumption` | Built on a false premise |
+| `incomplete_solution` | Correct direction, missing cases |
+| `hallucinated_info` | Invented a fact/API that doesn't exist |
+| `style_preference` | Worked, but violates convention |
+| `other` | Doesn't fit above |
 
 ## Propagation Config
 

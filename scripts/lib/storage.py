@@ -221,6 +221,19 @@ LESSON_CLASS_VALUES = ["harness", "weight", "process"]
 # Valid A/B variant outcome values (SIA pattern 5: A/B variant tracking)
 VARIANT_OUTCOME_VALUES = ["undecided", "winner", "loser"]
 
+# v4 trajectory protocol: categorized failure type (WHAT went wrong).
+# Distinct from failure_step_category (WHERE in the chain) added in Plan 05.
+FAILURE_TYPE_VALUES = [
+    "wrong_approach",
+    "wrong_api_or_tool",
+    "wrong_syntax",
+    "wrong_assumption",
+    "incomplete_solution",
+    "hallucinated_info",
+    "style_preference",
+    "other",
+]
+
 
 def normalize_learning(learning):
     """Normalize a v2/v2.0 learning to v3 schema.
@@ -317,6 +330,42 @@ def normalize_learning(learning):
     normalized.setdefault("variant_group", None)
     normalized.setdefault("variant_outcome", "undecided")
 
+    # v4 trajectory protocol (structured learning event)
+    normalized.setdefault("task_description", None)
+    normalized.setdefault("agent_approach", None)
+    normalized.setdefault("failure_point", None)
+    normalized.setdefault("human_correction", None)
+    normalized.setdefault("resolution", None)
+
+    # failure_type is a closed enum — coerce unknowns to "other"
+    ft = normalized.get("failure_type")
+    if ft is None:
+        normalized["failure_type"] = None
+    elif ft not in FAILURE_TYPE_VALUES:
+        normalized["failure_type"] = "other"
+
+    # session_meta block — backfill subkeys + timestamp from created_at
+    sm = normalized.get("session_meta")
+    if not isinstance(sm, dict):
+        sm = {}
+    sm.setdefault("agent_type", None)
+    sm.setdefault("project", None)
+    sm.setdefault("language_framework", None)
+    sm.setdefault("timestamp", normalized.get("created_at"))
+    normalized["session_meta"] = sm
+
+    # v4 staged propagation: stage + validation_history
+    vh = normalized.get("validation_history")
+    if not isinstance(vh, list):
+        normalized["validation_history"] = []
+    # Compute stage from data when not explicitly set
+    if not normalized.get("stage"):
+        try:
+            from .stages import compute_stage  # relative: works in hook ctx (lib.storage) AND tests (scripts.lib.storage)
+            normalized["stage"] = compute_stage(normalized)
+        except Exception:
+            normalized.setdefault("stage", "stage0_temporary")
+
     # Ensure scope is valid
     if normalized.get("scope") not in SCOPE_VALUES:
         normalized["scope"] = "user"
@@ -392,6 +441,17 @@ def extend_schema_with_defaults(learning):
         "provisional_until": learning.get("provisional_until"),
         "validated": learning.get("validated", False),
         "lesson_class": learning.get("lesson_class", "process"),
+        # v4 trajectory protocol
+        "task_description": learning.get("task_description"),
+        "agent_approach": learning.get("agent_approach"),
+        "failure_point": learning.get("failure_point"),
+        "failure_type": learning.get("failure_type"),
+        "human_correction": learning.get("human_correction"),
+        "resolution": learning.get("resolution"),
+        "session_meta": learning.get("session_meta") if isinstance(learning.get("session_meta"), dict) else {},
+        "stage": learning.get("stage", "stage0_temporary"),
+        "validation_history": learning.get("validation_history")
+            if isinstance(learning.get("validation_history"), list) else [],
         # A/B variant tracking (SIA pattern 5)
         "variant_group": learning.get("variant_group"),
         "variant_outcome": learning.get("variant_outcome", "undecided"),
@@ -444,8 +504,9 @@ def redact_secrets(text, return_modified=False, is_learning=False):
             learning["rule"] = redacted_rule
             modified = True
 
-        # Check why/raw_context fields
-        for field in ["why", "raw_context"]:
+        # Check why/raw_context + v4 trajectory text fields
+        for field in ["why", "raw_context", "human_correction",
+                      "resolution", "task_description", "agent_approach"]:
             value = learning.get(field, "")
             redacted_value = _redact_text(value)
             if redacted_value != value:
@@ -915,9 +976,22 @@ def consolidate_pending(tier_dir):
 
     remaining = []
 
+    from scripts.lib.governance import classify, enforce_preference_scope
+
     for learning in pending:
         tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
         learning["tags"] = tags
+
+        # v4 governance: quality scoring, one-off detection, preference scope, stage.
+        # enforce_stage skips scope-override for preferences so governance's
+        # preference-scope (Plan 03) survives. Order matches Plan 07 Task 3.
+        try:
+            from .stages import enforce_stage
+            learning = enforce_preference_scope(learning)
+            learning = classify(learning)
+            learning = enforce_stage(learning)
+        except Exception:
+            pass
 
         # Add fingerprint
         learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))

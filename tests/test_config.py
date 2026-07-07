@@ -59,6 +59,36 @@ class TestConfigDefaults:
         """Secret redaction should be enabled by default."""
         assert CONFIG_DEFAULTS["secret_redaction_enabled"] is True
 
+    def test_schema_version_defaults_to_4(self):
+        """schema_version should default to 4 (v4 trajectory format)."""
+        assert CONFIG_DEFAULTS["schema_version"] == 4
+
+    def test_reward_config_keys_have_expected_defaults(self):
+        """Implicit reward-signal config keys should exist with expected defaults."""
+        assert CONFIG_DEFAULTS["rewards_enabled"] is True
+        assert CONFIG_DEFAULTS["reward_window_size"] == 10
+        assert CONFIG_DEFAULTS["reward_confidence_delta"] == 0.05
+        assert CONFIG_DEFAULTS["reward_attribution_max"] == 5
+        assert CONFIG_DEFAULTS["duplicate_question_threshold"] == 0.75
+        assert CONFIG_DEFAULTS["session_question_window"] == 20
+
+    def test_governance_config_keys_have_expected_defaults(self):
+        """v4 data-governance config keys should exist with expected defaults."""
+        assert CONFIG_DEFAULTS["governance_enabled"] is True
+        assert CONFIG_DEFAULTS["governance_quality_threshold"] == 0.4
+        assert CONFIG_DEFAULTS["governance_dedup_threshold"] == 0.9
+        assert CONFIG_DEFAULTS["governance_one_off_detection"] is True
+        assert CONFIG_DEFAULTS["preference_scope_enforced"] is True
+
+    def test_load_config_exposes_governance_keys(self):
+        """load_config() should expose the v4 governance keys."""
+        config = load_config()
+        assert config["governance_enabled"] is True
+        assert config["governance_quality_threshold"] == 0.4
+        assert config["governance_dedup_threshold"] == 0.9
+        assert config["governance_one_off_detection"] is True
+        assert config["preference_scope_enforced"] is True
+
 
 class TestConfigLoading:
     """Test configuration loading and merging."""
@@ -144,3 +174,83 @@ class TestAgentTargetsConfig:
         """Docker domain should map to docker-specialist."""
         targets = CONFIG_DEFAULTS["agent_targets"]
         assert "docker-specialist" in targets.get("docker", [])
+
+
+class TestEvolutionConfigDefaults:
+    """Verify the evolution control-plane config keys exist with expected defaults."""
+
+    def test_evolution_config_keys_have_expected_defaults(self):
+        """All evolution control-plane keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["evolve_enabled"] is True
+        assert CONFIG_DEFAULTS["evolve_interval_seconds"] == 300
+        assert CONFIG_DEFAULTS["evolve_promotion_confidence"] == 0.9
+        assert CONFIG_DEFAULTS["evolve_promotion_sessions"] == 5
+        assert CONFIG_DEFAULTS["evolve_merge_threshold"] == 0.8
+        assert CONFIG_DEFAULTS["evolve_pattern_min"] == 3
+        assert CONFIG_DEFAULTS["evolution_stale_days"] == 30
+        assert CONFIG_DEFAULTS["evolution_stale_min_confidence"] == 0.3
+
+
+class TestAttributionConfigDefaults:
+    """Verify the step-attribution config keys exist with expected defaults."""
+
+    def test_attribution_config_keys_have_expected_defaults(self):
+        """Step-level attribution keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["attribution_enabled"] is True
+        assert CONFIG_DEFAULTS["attribution_step_window"] == 25
+
+    def test_load_config_exposes_attribution_keys(self):
+        """load_config() should expose the step-attribution keys."""
+        config = load_config()
+        assert config["attribution_enabled"] is True
+        assert config["attribution_step_window"] == 25
+
+
+class TestAnalyticsConfigDefaults:
+    """Verify the cross-session analytics config keys exist with expected defaults."""
+
+    def test_analytics_config_keys_have_expected_defaults(self):
+        """Cross-session analytics keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["analytics_enabled"] is True
+        assert CONFIG_DEFAULTS["analytics_interval_seconds"] == 3600
+        assert CONFIG_DEFAULTS["analytics_window_days"] == 30
+
+    def test_load_config_exposes_analytics_keys(self):
+        """load_config() should expose the cross-session analytics keys."""
+        config = load_config()
+        assert config["analytics_enabled"] is True
+        assert config["analytics_interval_seconds"] == 3600
+        assert config["analytics_window_days"] == 30
+
+
+class TestStagedPropagationConfigDefaults:
+    """Verify the staged-propagation config keys exist with expected defaults."""
+
+    def test_staged_propagation_config_keys_have_expected_defaults(self):
+        """Staged-propagation keys must be present in CONFIG_DEFAULTS."""
+        assert CONFIG_DEFAULTS["auto_propagate"] is False
+        assert CONFIG_DEFAULTS["promote_interval_seconds"] == 600
+        assert CONFIG_DEFAULTS["stage0_confidence"] == 0.3
+        assert CONFIG_DEFAULTS["stage1_sessions"] == 2
+        assert CONFIG_DEFAULTS["stage1_confidence"] == 0.5
+        assert CONFIG_DEFAULTS["stage2_sessions"] == 5
+        assert CONFIG_DEFAULTS["stage2_confidence"] == 0.7
+        assert CONFIG_DEFAULTS["stage3_sessions"] == 10
+        assert CONFIG_DEFAULTS["stage3_projects"] == 3
+        assert CONFIG_DEFAULTS["stage3_confidence"] == 0.9
+        assert CONFIG_DEFAULTS["permanent_floor"] == 0.7
+
+    def test_load_config_exposes_staged_propagation_keys(self):
+        """load_config() should expose the staged-propagation keys."""
+        config = load_config()
+        assert config["auto_propagate"] is False
+        assert config["promote_interval_seconds"] == 600
+        assert config["stage0_confidence"] == 0.3
+        assert config["stage1_sessions"] == 2
+        assert config["stage1_confidence"] == 0.5
+        assert config["stage2_sessions"] == 5
+        assert config["stage2_confidence"] == 0.7
+        assert config["stage3_sessions"] == 10
+        assert config["stage3_projects"] == 3
+        assert config["stage3_confidence"] == 0.9
+        assert config["permanent_floor"] == 0.7

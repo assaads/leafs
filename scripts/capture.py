@@ -140,6 +140,60 @@ RULE_EXTRACTORS = [
 ]
 
 
+def _infer_language_framework(file_paths, tags):
+    """Best-effort language/framework guess from file extensions + tags.
+
+    Returns a string ("python", "typescript", "rust", ...) or None.
+    Used only to populate session_meta.language_framework at capture time.
+    """
+    ext_map = {
+        ".py": "python", ".ts": "typescript", ".tsx": "typescript",
+        ".js": "javascript", ".jsx": "javascript", ".rs": "rust",
+        ".go": "go", ".rb": "ruby", ".java": "java", ".kt": "kotlin",
+        ".swift": "swift", ".tf": "terraform", ".sh": "shell",
+    }
+    for fp in file_paths or []:
+        _, ext = os.path.splitext(fp)
+        if ext in ext_map:
+            return ext_map[ext]
+    tag_map = {"frontend": "typescript", "backend": "python",
+               "database": "sql", "infra": "terraform", "testing": "python"}
+    for t in tags or []:
+        if t in tag_map:
+            return tag_map[t]
+    return None
+
+
+def steps_state_file():
+    return os.path.join(global_learnings_dir(), ".session_steps.json")
+
+
+def _attribute_failure(text):
+    """Attribute this correction to the most recent session step + classify.
+
+    Returns (category, step_index). Best-effort; never raises.
+    """
+    from scripts.lib.attribution import classify_failure_step
+    try:
+        category = classify_failure_step(text)
+    except Exception:
+        category = None
+    step_index = None
+    try:
+        import json as _json
+        with open(steps_state_file()) as f:
+            steps = _json.load(f)
+        if isinstance(steps, list) and steps:
+            last = steps[-1]
+            step_index = last.get("step_index")
+            # Clear the log — steps have been consumed by this attribution
+            with open(steps_state_file(), "w") as f:
+                _json.dump([], f)
+    except Exception:
+        pass
+    return category, step_index
+
+
 def extract_rule(text):
     """Distill raw user text into an actionable rule.
 
@@ -359,6 +413,15 @@ def _write_learning(category, confidence, text, file_paths):
 
     # Build learning entry
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    # v4 trajectory: at UserPromptSubmit we only see the user's message, so
+    # we populate human_correction + session_meta. task_description,
+    # agent_approach, failure_point, failure_type are filled later by
+    # Plan 05 attribution (PostToolUse, where agent output is visible).
+    project_name = None
+    if cwd:
+        project_name = os.path.basename(cwd.rstrip("/")) or None
+    language_framework = _infer_language_framework(file_paths, tags)
+
     learning = {
         "rule": rule,
         "why": "",
@@ -371,10 +434,40 @@ def _write_learning(category, confidence, text, file_paths):
         "last_used": now,
         "reinforced": 0,
         "raw_context": raw_context,
+        # v4 trajectory fields
+        "task_description": None,
+        "agent_approach": None,
+        "failure_point": None,
+        "failure_type": None,
+        "human_correction": raw_context or text,
+        "resolution": None,
+        "session_meta": {
+            "agent_type": "claude-code",
+            "project": project_name,
+            "language_framework": language_framework,
+            "timestamp": now,
+        },
+        # v4 staged propagation: newly-captured learnings enter at stage0
+        # (provisional). Validation in later sessions promotes them through
+        # stage1/2/3 via stages.enforce_stage at consolidate time.
+        "stage": "stage0_temporary",
+        "validation_history": [],
     }
 
     if file_paths:
         learning["files"] = file_paths
+
+    # v4 step-level attribution
+    try:
+        category, step_index = _attribute_failure(text)
+        if category is not None:
+            learning["failure_step_category"] = category
+        else:
+            learning.setdefault("failure_step_category", None)
+        learning["failure_step_index"] = step_index
+    except Exception:
+        learning.setdefault("failure_step_category", None)
+        learning["failure_step_index"] = None
 
     # Lifecycle (SIA-derived): classify the lesson (harness/weight/process) and
     # enter the provisional grace period. Validation clears provisional later

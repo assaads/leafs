@@ -79,3 +79,24 @@ class TestSecretRedaction:
         }
         result = redact_secrets(learning, is_learning=True)
         assert result.get("secret_redacted") is True
+
+
+class TestTrajectoryFieldRedaction:
+    def test_human_correction_redacted(self):
+        from scripts.lib.storage import redact_secrets
+        l = {"rule": "ok", "human_correction": "set api_key=sk-" + "a" * 48}
+        out = redact_secrets(l, is_learning=True)
+        assert out["secret_redacted"] is True
+        assert "sk-" + "a" * 48 not in out["human_correction"]
+
+    def test_resolution_redacted(self):
+        from scripts.lib.storage import redact_secrets
+        l = {"rule": "ok", "resolution": "token=xoxb-" + "1" * 13}
+        out = redact_secrets(l, is_learning=True)
+        assert out["secret_redacted"] is True
+
+    def test_task_description_redacted(self):
+        from scripts.lib.storage import redact_secrets
+        l = {"rule": "ok", "task_description": "use password=abc1234567890"}
+        out = redact_secrets(l, is_learning=True)
+        assert out["secret_redacted"] is True

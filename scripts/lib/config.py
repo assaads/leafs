@@ -9,6 +9,8 @@ import os
 
 # Default configuration values
 CONFIG_DEFAULTS = {
+    # Schema version this build understands (bumped by each migrator).
+    "schema_version": 4,
     # Existing v1/v2 config (preserved for backward compatibility)
     "propagation_enabled": True,
     "throttle_seconds": 30,
@@ -58,6 +60,53 @@ CONFIG_DEFAULTS = {
         "(?i)ghp_[a-z0-9]{36,}",  # GitHub PATs
         "(?i)xoxb-[0-9]{13,}",  # Slack bot tokens
     ],
+
+    # NEW: Implicit reward signals
+    "rewards_enabled": True,
+    "reward_window_size": 10,
+    "reward_confidence_delta": 0.05,
+    "reward_attribution_max": 5,
+    "duplicate_question_threshold": 0.75,
+    "session_question_window": 20,
+
+    # NEW: Data governance
+    "governance_enabled": True,
+    "governance_quality_threshold": 0.4,
+    "governance_dedup_threshold": 0.9,
+    "governance_one_off_detection": True,
+    "preference_scope_enforced": True,
+
+    # NEW: Evolution control plane
+    "evolve_enabled": True,
+    "evolve_interval_seconds": 300,
+    "evolve_promotion_confidence": 0.9,
+    "evolve_promotion_sessions": 5,
+    "evolve_merge_threshold": 0.8,
+    "evolve_pattern_min": 3,
+    "evolution_stale_days": 30,
+    "evolution_stale_min_confidence": 0.3,
+
+    # NEW: Step-level attribution
+    "attribution_enabled": True,
+    "attribution_step_window": 25,
+
+    # NEW: Cross-session analytics
+    "analytics_enabled": True,
+    "analytics_interval_seconds": 3600,
+    "analytics_window_days": 30,
+
+    # NEW: Staged propagation
+    "auto_propagate": False,
+    "promote_interval_seconds": 600,
+    "stage0_confidence": 0.3,
+    "stage1_sessions": 2,
+    "stage1_confidence": 0.5,
+    "stage2_sessions": 5,
+    "stage2_confidence": 0.7,
+    "stage3_sessions": 10,
+    "stage3_projects": 3,
+    "stage3_confidence": 0.9,
+    "permanent_floor": 0.7,
 }
 
 
