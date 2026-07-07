@@ -33,7 +33,7 @@ from leafs.core import Lesson, LessonStore
 from leafs.metrics import MetricsCollector
 from leafs.reviewer import LessonReviewer
 from leafs.tracker import LessonTracker
-from leafs.utils import load_config
+from leafs.utils import DEFAULT_CONFIG, load_config
 
 __all__ = ["leaFS"]
 
@@ -127,11 +127,20 @@ class leaFS:
         """Generate a markdown review report and return its path.
 
         Defaults to ``{store_path}/review-reports/review-YYYYMMDD.md``.
+        Review thresholds (stale days, duplicate similarity, pattern min)
+        are forwarded from ``self.config['review']`` so config edits take
+        effect (defaults preserved via ``.get``).
         """
         if output_path is None:
             today = datetime.date.today().strftime("%Y%m%d")
             output_path = f"{self.store_path}/review-reports/review-{today}.md"
-        return self.reviewer.generate_review_report(output_path)
+        review_cfg = self.config.get("review", {})
+        return self.reviewer.generate_review_report(
+            output_path,
+            stale_days=review_cfg.get("stale_threshold_days", 30),
+            dup_threshold=review_cfg.get("duplicate_similarity_threshold", 0.7),
+            pat_min=review_cfg.get("pattern_min_occurrences", 3),
+        )
 
     def get_metrics(self) -> dict:
         """Return the full metrics snapshot dict."""
@@ -142,9 +151,14 @@ class leaFS:
     ) -> str:
         """Export metrics in ``format`` (``json`` or ``prometheus``).
 
-        When ``output_path`` is ``None`` the default is
-        ``{store_path}/metrics/leafs.{json|prom}``. Raises ``ValueError`` on
-        an unknown format. Returns the path written.
+        When ``output_path`` is ``None`` the default follows the README: a
+        user-customized ``self.config['metrics']['json_path']`` /
+        ``['prometheus_path']`` is used verbatim; when the config path is
+        still the built-in default, metrics land under
+        ``{store_path}/metrics/leafs.{json|prom}`` so they track the
+        configured store directory (backward compat -- a store_path
+        override alone should not strand metrics in cwd). Raises
+        ``ValueError`` on an unknown format. Returns the path written.
         """
         if format == "json":
             ext = "json"
@@ -155,7 +169,23 @@ class leaFS:
                 f"Unknown metrics format {format!r}; expected 'json' or 'prometheus'"
             )
         if output_path is None:
-            output_path = f"{self.store_path}/metrics/leafs.{ext}"
+            metrics_cfg = self.config.get("metrics", {})
+            cfg_path = (
+                metrics_cfg.get("json_path")
+                if format == "json"
+                else metrics_cfg.get("prometheus_path")
+            )
+            default_path = (
+                DEFAULT_CONFIG["metrics"]["json_path"]
+                if format == "json"
+                else DEFAULT_CONFIG["metrics"]["prometheus_path"]
+            )
+            # Customized path wins verbatim; default path falls through to
+            # the store-relative location so metrics follow the store.
+            output_path = (
+                cfg_path if cfg_path and cfg_path != default_path
+                else f"{self.store_path}/metrics/leafs.{ext}"
+            )
         if format == "json":
             return self.metrics.export_json(output_path)
         return self.metrics.export_prometheus(output_path)

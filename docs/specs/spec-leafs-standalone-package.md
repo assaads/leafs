@@ -99,6 +99,7 @@ assumptions:
   - '[phase-9] ROOT README.md (plugin docs) left untouched; package README at leafs/README.md (new); setup.py long_description reads leafs/README.md (graceful empty string if absent)'
   - '[phase-9] API reference documented from ACTUAL source signatures (AST-extracted), not memory — corrected: Lesson.from_markdown (not from_text); LessonStore.update_lesson_metadata(title, **updates); tracker-level apply_lesson/log_application have NO defaults (defaults time_saved=0/context="" live on the leaFS facade); ApplicationLog.get_recent_applications(limit=100); ApplicationLog(log_path, max_bytes default 10MB)'
   - '[phase-9] NO git commit made (subagent forbidden) — deferred to parent/orchestrator; Phase 9 task checkbox flipped to [x]'
+  - '[step-04-review] config wired into reviewer (stale_days/dup_threshold/pat_min params), export_metrics (json_path/prometheus_path defaults), cli (default_lesson_type/default_confidence/max_search_results) — fixes dead-config defect found by cross-cutting reviewer; README now truthful; all via .get defaults preserving prior behavior'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:

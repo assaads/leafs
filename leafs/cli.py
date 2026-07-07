@@ -31,16 +31,25 @@ import sys
 from typing import Optional, Sequence
 
 from leafs.integration import leaFS
+from leafs.utils import load_config
 
 __all__ = ["main"]
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(config: Optional[dict] = None) -> argparse.ArgumentParser:
     """Construct the argparse parser with all subcommands.
 
     ``--store`` / ``--log`` are declared on a shared parent parser so each
     subcommand accepts them (the flags follow the subcommand on the CLI).
+    When ``config`` is supplied, the ``learn`` subcommand's ``--type`` /
+    ``--confidence`` defaults come from ``config['cli']`` (the
+    README-documented keys); absent keys fall back to the prior hardcoded
+    defaults (KNOWLEDGE / MEDIUM) so behavior is preserved.
     """
+    cli_cfg = (config or {}).get("cli", {}) if config else {}
+    default_type = cli_cfg.get("default_lesson_type", "KNOWLEDGE")
+    default_confidence = cli_cfg.get("default_confidence", "MEDIUM")
+
     parser = argparse.ArgumentParser(
         prog="leafs-cli",
         description="leaFS -- learn, apply, search, review, and measure lessons.",
@@ -60,13 +69,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_learn.add_argument(
         "--type",
         dest="lesson_type",
-        default="KNOWLEDGE",
-        help="lesson type: HARNESS, WEIGHT, or KNOWLEDGE (default KNOWLEDGE)",
+        default=default_type,
+        help=(
+            "lesson type: HARNESS, WEIGHT, or KNOWLEDGE "
+            f"(default {default_type})"
+        ),
     )
     p_learn.add_argument(
         "--confidence",
-        default="MEDIUM",
-        help="confidence: HIGH, MEDIUM, or LOW (default MEDIUM)",
+        default=default_confidence,
+        help=(
+            "confidence: HIGH, MEDIUM, or LOW "
+            f"(default {default_confidence})"
+        ),
     )
     p_learn.add_argument(
         "--tags", nargs="+", default=[], help="tags for the lesson"
@@ -131,12 +146,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """Run the leaFS CLI. Returns 0 on success, non-zero on error.
 
     ``argv`` defaults to ``sys.argv[1:]`` when ``None`` (production). Tests
-    pass an explicit list so no subprocess is needed.
+    pass an explicit list so no subprocess is needed. Config is loaded once
+    (``leafs.utils.load_config``) and feeds both the argparse defaults
+    (``--type`` / ``--confidence``) and the search-results cap
+    (``cli.max_search_results``); the facade loads its own copy for
+    store/log path resolution.
     """
-    parser = _build_parser()
+    config = load_config()
+    parser = _build_parser(config)
     args = parser.parse_args(argv)
     fs = leaFS(args.store, args.log)
     cmd = args.command
+    cli_cfg = config.get("cli", {})
+    max_search = cli_cfg.get("max_search_results", 20)
 
     try:
         if cmd == "learn":
@@ -170,6 +192,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not results:
                 print("No matches found.")
                 return 0
+            # Cap printed results per config (default 20); never error on overflow.
+            results = results[:max_search]
             for lesson in results:
                 print(lesson.title)
             return 0

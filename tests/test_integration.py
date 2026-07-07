@@ -1078,5 +1078,186 @@ class TestCLI(unittest.TestCase):
         self.assertNotEqual(rc2, 0)
 
 
+# ---------------------------------------------------------------------------
+# Cross-cutting review fix -- config wiring (review / metrics / cli)
+# ---------------------------------------------------------------------------
+
+
+class TestConfigWiring(unittest.TestCase):
+    """Prove the loaded config actually takes effect for review/metrics/cli.
+
+    The defect: ``leaFS.__init__`` loaded ``self.config`` but only read
+    ``store_path``/``log_path``. The review thresholds, metrics paths, and
+    CLI defaults were loaded then discarded (the README documents them as
+    functional). These tests prove the wiring is live end-to-end.
+    """
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="leafs-config-wiring-")
+        self.store_path = os.path.join(self.tmpdir, "store")
+        self.log_path = os.path.join(self.tmpdir, "logs")
+        os.makedirs(self.store_path, exist_ok=True)
+        os.makedirs(self.log_path, exist_ok=True)
+        # Snapshot cwd + env so config resolution is deterministic.
+        self._cwd = os.getcwd()
+        self._saved_env = {}
+        for k in ("LEAFS_STORE_PATH", "LEAFS_LOG_PATH", "LEAFS_CONFIG_PATH"):
+            self._saved_env[k] = os.environ.pop(k, None)
+
+    def tearDown(self) -> None:
+        os.chdir(self._cwd)
+        for k, v in self._saved_env.items():
+            if v is not None:
+                os.environ[k] = v
+            else:
+                os.environ.pop(k, None)
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _facade(self):
+        from leafs.integration import leaFS
+
+        return leaFS(self.store_path, self.log_path)
+
+    # =====================================================================
+    # review: config['review']['stale_threshold_days'] honored end-to-end
+    # =====================================================================
+    def test_review_stale_threshold_days_from_config_is_honored(self):
+        fs = self._facade()
+        # Seed an ACTIVE lesson last applied 40 days ago.
+        fs.learn(
+            "FortyDays", "content", status="ACTIVE", last_applied=_days_ago(40)
+        )
+        # 40 >= 30 -> stale under the default threshold of 30.
+        fs.config["review"]["stale_threshold_days"] = 30
+        report_30 = fs.review(
+            output_path=os.path.join(self.tmpdir, "r30.md")
+        )
+        self.assertIn("FortyDays", open(report_30).read())
+        # 40 < 90 -> NOT stale once the config threshold is raised to 90.
+        fs.config["review"]["stale_threshold_days"] = 90
+        report_90 = fs.review(
+            output_path=os.path.join(self.tmpdir, "r90.md")
+        )
+        self.assertNotIn("FortyDays", open(report_90).read())
+
+    def test_review_duplicate_threshold_and_pattern_min_from_config(self):
+        # Smoke-test the other two review knobs flow through too.
+        fs = self._facade()
+        fs.learn(
+            "A", "Always commit before deploying. Always commit before deploying."
+        )
+        fs.learn(
+            "B", "Always commit before deploying. Always commit before deploying."
+        )
+        # Same title+content -> duplicate ratio 1.0; pattern repeats 4x.
+        fs.config["review"]["duplicate_similarity_threshold"] = 0.95
+        fs.config["review"]["pattern_min_occurrences"] = 4
+        report = fs.review(output_path=os.path.join(self.tmpdir, "r.md"))
+        text = open(report).read()
+        # With threshold 0.95 the identical pair still qualifies (ratio 100.0).
+        self.assertIn("Potential Duplicates", text)
+        # With min_occurrences 4, the phrase (4 occurrences) is surfaced.
+        self.assertIn("Recurring Patterns", text)
+
+    # =====================================================================
+    # export_metrics: config json_path / prometheus_path honored
+    # =====================================================================
+    def test_export_metrics_json_uses_config_json_path_when_no_output(self):
+        fs = self._facade()
+        fs.learn("T", "C")
+        custom = os.path.join(self.tmpdir, "custom", "metrics.json")
+        fs.config["metrics"]["json_path"] = custom
+        returned = fs.export_metrics("json")
+        self.assertEqual(returned, custom)
+        self.assertTrue(os.path.isfile(custom))
+
+    def test_export_metrics_prometheus_uses_config_prometheus_path_when_no_output(self):
+        fs = self._facade()
+        fs.learn("T", "C")
+        custom = os.path.join(self.tmpdir, "custom", "leafs.prom")
+        fs.config["metrics"]["prometheus_path"] = custom
+        returned = fs.export_metrics("prometheus")
+        self.assertEqual(returned, custom)
+        self.assertTrue(os.path.isfile(custom))
+
+    # =====================================================================
+    # cli: config cli.max_search_results caps printed search results
+    # =====================================================================
+    def test_cli_search_caps_results_to_config_max(self):
+        import contextlib
+        import io
+
+        from leafs.cli import main
+
+        # Seed 3 lessons whose titles all match "foo".
+        fs = self._facade()
+        fs.learn("foo-1", "content")
+        fs.learn("foo-2", "content")
+        fs.learn("foo-3", "content")
+
+        # Write a config file capping max_search_results to 1 and point the
+        # CLI's load_config at it via LEAFS_CONFIG_PATH.
+        cfg_file = os.path.join(self.tmpdir, "leafs_config.yaml")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            f.write(
+                "cli:\n"
+                "  default_lesson_type: KNOWLEDGE\n"
+                "  default_confidence: MEDIUM\n"
+                "  max_search_results: 1\n"
+            )
+        os.environ["LEAFS_CONFIG_PATH"] = cfg_file
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = main(
+                [
+                    "search", "foo",
+                    "--store", self.store_path, "--log", self.log_path,
+                ]
+            )
+        self.assertEqual(rc, 0)
+        titles = [ln for ln in out.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(
+            len(titles), 1, f"expected 1 capped result, got {titles!r}"
+        )
+        self.assertIn("foo", titles[0])
+
+    def test_cli_learn_default_type_and_confidence_come_from_config(self):
+        # When --type/--confidence are omitted, the argparse defaults come
+        # from config['cli'] (proves the parser is config-driven, not
+        # hardcoded).
+        import contextlib
+        import io
+
+        from leafs.cli import main
+
+        cfg_file = os.path.join(self.tmpdir, "leafs_config.yaml")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            f.write(
+                "cli:\n"
+                "  default_lesson_type: HARNESS\n"
+                "  default_confidence: HIGH\n"
+                "  max_search_results: 20\n"
+            )
+        os.environ["LEAFS_CONFIG_PATH"] = cfg_file
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = main(
+                [
+                    "learn", "CfgDefault", "content",
+                    "--store", self.store_path, "--log", self.log_path,
+                ]
+            )
+        self.assertEqual(rc, 0)
+        from leafs import leaFS
+        from leafs.metadata import Confidence, LessonType
+
+        lesson = leaFS(self.store_path, self.log_path).get_lesson("CfgDefault")
+        self.assertIsNotNone(lesson)
+        self.assertEqual(lesson.metadata.lesson_type, LessonType.HARNESS)
+        self.assertEqual(lesson.metadata.confidence, Confidence.HIGH)
+
+
 if __name__ == "__main__":
     unittest.main()

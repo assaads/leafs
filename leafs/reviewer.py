@@ -180,17 +180,25 @@ class LessonReviewer:
 
     # ---- report -------------------------------------------------------
 
-    def generate_review_report(self, output_path: str) -> str:
+    def generate_review_report(
+        self,
+        output_path: str,
+        stale_days: int = 30,
+        dup_threshold: float = 0.7,
+        pat_min: int = 3,
+    ) -> str:
         """Run all three analyses and write a markdown report.
 
-        Uses sensible defaults (stale 30d, duplicates 0.7, patterns 3).
+        Uses sensible defaults (stale 30d, duplicates 0.7, patterns 3) that
+        callers may override -- the leaFS facade forwards the matching
+        ``config['review']`` keys here so config edits actually take effect.
         Returns ``output_path``.  The report has sections: Summary, Stale
         Lessons, Potential Duplicates, Recurring Patterns, Recommendations
         (recommendations are derived from the analysis counts, not hardcoded).
         """
-        stale = self.find_stale_lessons(30)
-        duplicates = self.find_duplicates(0.7)
-        patterns = self.extract_patterns(3)
+        stale = self.find_stale_lessons(stale_days)
+        duplicates = self.find_duplicates(dup_threshold)
+        patterns = self.extract_patterns(pat_min)
         total = len(self.store.get_all_lessons())
 
         lines: list[str] = [
