@@ -37,6 +37,17 @@ assumptions:
   - '[phase-2-review] content structural-token escaping (escape \\ first, then prefix colliding lines: ## / --- / sentinel / - **X:**) for provably-lossless round-trip — only approach meeting spec #1 lossless requirement; fence-only/reject alternatives are incomplete/lossy; downgraded review escalate→patch. SUPERSEDES the prior "lone --- over-splits" accepted-edge: content --- is now stored as \\--- so it no longer matches ^---\\s*$; round-trip verified lossless through full LessonStore save->reload for horizontal rules, sentinel lines, metadata-bullet-like lines, subheadings, backslashes, and combinations'
   - '[phase-2-review] title single-line enforced (ValueError on \\n) — header line must be unambiguous; title is the only payload on the ## header line so a newline would corrupt the parse'
   - '[phase-2-review] escape/unescape is a paired contract: legacy unescaped content whose lines legitimately start with a single \\ would have that \\ dropped on read — accepted trade-off (new writes always escape); only affects \\-leading content lines which are rare and were never spec-guaranteed before this patch'
+  - '[phase-3] log_path is a DIRECTORY; applications.jsonl lives inside it; the file is created lazily on first write, NOT on init (spec edge-case 9: "log file doesn’t exist → create on first write")'
+  - '[phase-3] get_recent_applications returns most-recent-first (file is append/oldest-first); spec says "last N entries" without an ordering direction — newest-first is the useful default for a "recent" feed'
+  - '[phase-3] ApplicationLog.log_application guards time_saved>=0 → ValueError (record_application already validates; guarding at the log layer too fails fast before any side effect and prevents a corrupt negative entry reaching the JSONL)'
+  - '[phase-3] apply_lesson on a non-existent lesson returns False and writes NO log entry (spec edge-case 6: "return False, don’t crash"; logging an application of a missing lesson would orphan an entry with no metadata to update)'
+  - '[phase-3] failed application of a PROVISIONAL + grace-expired lesson → status set to DEPRECATED and grace_until cleared — spec says "check grace period expiration on failure" without naming the action; deprecating is the sensible outcome, and clearing grace_until is REQUIRED because the metadata invariant forbids grace_until on non-PROVISIONAL lessons and update_lesson_metadata rebuilds via from_dict which re-runs __post_init__ validation'
+  - '[phase-3] get_lesson_statistics returns enum members (Status/Confidence) rather than .name strings — richer for consumers; .name available if needed'
+  - '[phase-3] apply_lesson mutates lesson.metadata in place (record_application + deprecation) then persists via store.update_lesson_metadata(title, **to_dict()) so validation re-runs and LESSONS.md is re-saved'
+  - '[phase-3-review] get_lesson_statistics now emits status/confidence as .name strings (JSON-serializable, consistent with to_dict) — SUPERSEDES the prior phase-3 enum-member decision; required so json.dumps(stats) does not raise TypeError'
+  - '[phase-3-review] get_recent_applications(limit<=0) returns [] (entries[-0:]==entries[0:] bug returned ALL entries); file I/O in log_application/get_recent_applications/prune wrapped to re-raise OSError with op+path+lesson context per spec error-handling line 583'
+  - '[phase-3-review] application log capped at max_bytes (default 10MB) via prune-oldest-to-tail on append — satisfies spec SECURITY line 733; threshold overridable via ApplicationLog(max_bytes=...) (config wiring deferred to Phase 7)'
+  - '[phase-3-review] apply_lesson reordered to persist-first-then-log — LESSONS.md authoritative; on persist failure the audit log is not written (worst case = missing audit entry, never an over-stated one); downgraded review escalate→patch'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -117,8 +128,8 @@ Phase 2 — Lesson Store:
 - commit: `feat: add lesson store`
 
 Phase 3 — Tracking System:
-- [ ] `tests/test_tracker.py` -- test: ApplicationLog write+read JSONL (timestamp/lesson_title/success/time_saved/context); LessonTracker.apply_lesson returns bool, logs, updates metadata, saves store, grace-expiry on failure; get_lesson_statistics dict; apply non-existent→False
-- [ ] `leafs/tracker.py` -- implement: ApplicationLog + LessonTracker -- application tracking
+- [x] `tests/test_tracker.py` -- test: ApplicationLog write+read JSONL (timestamp/lesson_title/success/time_saved/context); LessonTracker.apply_lesson returns bool, logs, updates metadata, saves store, grace-expiry on failure; get_lesson_statistics dict; apply non-existent→False
+- [x] `leafs/tracker.py` -- implement: ApplicationLog + LessonTracker -- application tracking
 - commit: `feat: add lesson tracking`
 
 Phase 4 — Review Engine:
