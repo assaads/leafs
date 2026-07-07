@@ -2,7 +2,7 @@
 title: 'leaFS standalone Python package'
 type: 'feature'
 created: '2026-07-07'
-status: 'in-review'
+status: 'done'
 baseline_commit: '1267e60'
 context:
   - '{project-root}/docs/leafs-standalone-package-build-prompt.md'
@@ -249,3 +249,56 @@ Phase 10 — Final testing:
 - Acceptance-test script from spec (Test 1-4) passes
 - ROOT README.md unchanged: `git diff master -- README.md` empty
 - Plugin scripts untouched: `git diff master -- hooks/ scripts/lib scripts/*.py` empty
+
+## Suggested Review Order
+
+**Entry point — start here**
+
+- Facade composing all 6 components; single import surface (`from leafs import leaFS`)
+  [`integration.py:44`](../../leafs/integration.py#L44)
+
+**Schema — the foundational data model**
+
+- `LessonMetadata` dataclass: 15 fields, 3 enums, validation in `__post_init__`
+  [`metadata.py:56`](../../leafs/metadata.py#L56)
+- `record_application` mutator — counts, success_rate, confidence auto-adjust, time_saved
+  [`metadata.py:162`](../../leafs/metadata.py#L162)
+
+**Persistence — lossless markdown (the architecturally interesting bit)**
+
+- Structural-token escaping that makes content ↔ LESSONS.md provably lossless (the spec #1 requirement)
+  [`core.py:86`](../../leafs/core.py#L86)
+- `Lesson.to_markdown` / `from_markdown` round-trip with the `**_leaFS_METADATA_**` sentinel
+  [`core.py:141`](../../leafs/core.py#L141)
+- `LessonStore` CRUD + search + tag filter over the markdown file
+  [`core.py:233`](../../leafs/core.py#L233)
+
+**Tracking — application audit trail**
+
+- `LessonTracker.apply_lesson`: persist-first-then-log, grace-expiry-on-failure → DEPRECATED
+  [`tracker.py:160`](../../leafs/tracker.py#L160)
+
+**Review engine — knowledge maintenance**
+
+- `find_duplicates` with the length-bound pre-filter (spec perf hardening, correctness-preserving)
+  [`reviewer.py:84`](../../leafs/reviewer.py#L84)
+
+**Metrics — observability**
+
+- `export_prometheus` — grounded Node Exporter textfile format (7 gauges)
+  [`metrics.py:110`](../../leafs/metrics.py#L110)
+
+**Configuration — stdlib-only YAML + wiring**
+
+- Hand-rolled `parse_yaml` (flat schema; never raises) + `load_config` precedence
+  [`utils.py:106`](../../leafs/utils.py#L106)
+
+**CLI — human/agent ergonomics**
+
+- `main(argv)->int`, 6 subcommands, config-driven defaults + search cap
+  [`cli.py:145`](../../leafs/cli.py#L145)
+
+**Peripherals**
+
+- Test suite (742 tests across 4 files): [`test_core.py`](../../tests/test_core.py) · [`test_tracker.py`](../../tests/test_tracker.py) · [`test_reviewer.py`](../../tests/test_reviewer.py) · [`test_integration.py`](../../tests/test_integration.py)
+- Config: [`leafs_config.yaml`](../../config/leafs_config.yaml) · Examples: [`agent_integration.py`](../../examples/agent_integration.py) · [`development_workflow.py`](../../examples/development_workflow.py) · Packaging: [`setup.py`](../../setup.py)
