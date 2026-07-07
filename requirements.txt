@@ -1,0 +1,6 @@
+# leaFS has no third-party runtime dependencies.
+# The package is implemented entirely on the Python standard library
+# (os, sys, json, re, datetime, argparse, dataclasses, enum, pathlib, ...).
+#
+# This file is intentionally empty so `pip install -r requirements.txt`
+# succeeds in clean environments. Python >= 3.11 is required (see setup.py).

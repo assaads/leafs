@@ -93,6 +93,12 @@ assumptions:
   - '[phase-8] bare `python3 scripts/leafs-cli.py` pre-install raises ModuleNotFoundError (scripts/ dir on sys.path, not repo root) — expected; shim is a console_scripts entry_point target, resolves post `pip install -e .` (spec verification: pip install -e . && leafs-cli ...)'
   - '[phase-8] commit line has no checkbox (consistent with prior phases); Phase 8 task checkboxes (test, cli+shim+setup.py) flipped to [x]; NO git commit made (subagent forbidden) — deferred to parent/orchestrator'
   - '[phase-8-review] folded 2 defer coverage tests into TestCLI: --log routing assertion (apply writes applications.jsonl under --log dir) + dup-title CLI learn returns non-zero — cheap enough to fold rather than defer'
+  - '[phase-9] Phase 9 is docs/examples (no new tests per spec DOCUMENTATION REQUIREMENTS); TDD iron law N/A — verification = pytest still green (736 passed, 1 skipped) + both examples run clean (exit 0) + setup.py --version (0.1.0) + import ok + root README.md untouched'
+  - '[phase-9] author/author_email from git config (Assaad / salameh.assaad@gmail.com); MIT license; setup.py url AND project_urls OMITTED — no fabricated GitHub URL (repo location unconfirmed), per task instruction to prefer omission over guessing'
+  - '[phase-9] examples use tempfile.mkdtemp() store/log to avoid polluting repo with ./leafs-data; each example bootstraps sys.path with the repo root so `python3 examples/foo.py` works WITHOUT `pip install -e .` (without the bootstrap, running the script directly puts examples/ on sys.path, not the repo root → ModuleNotFoundError — discovered and fixed during verification)'
+  - '[phase-9] ROOT README.md (plugin docs) left untouched; package README at leafs/README.md (new); setup.py long_description reads leafs/README.md (graceful empty string if absent)'
+  - '[phase-9] API reference documented from ACTUAL source signatures (AST-extracted), not memory — corrected: Lesson.from_markdown (not from_text); LessonStore.update_lesson_metadata(title, **updates); tracker-level apply_lesson/log_application have NO defaults (defaults time_saved=0/context="" live on the leaFS facade); ApplicationLog.get_recent_applications(limit=100); ApplicationLog(log_path, max_bytes default 10MB)'
+  - '[phase-9] NO git commit made (subagent forbidden) — deferred to parent/orchestrator; Phase 9 task checkbox flipped to [x]'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -203,7 +209,7 @@ Phase 8 — CLI Tool:
 - commit: `feat: add CLI tool`
 
 Phase 9 — Documentation:
-- [ ] (no new tests) -- create leafs/README.md (overview/quickstart/architecture/API/CLI/config/examples/metrics), LICENSE(MIT), setup.py, requirements.txt, examples/*.py -- usage surface
+- [x] (no new tests) -- create leafs/README.md (overview/quickstart/architecture/API/CLI/config/examples/metrics), LICENSE(MIT), setup.py, requirements.txt, examples/*.py -- usage surface
 - commit: `docs: add documentation and examples`
 
 Phase 10 — Final testing:
