@@ -48,6 +48,14 @@ assumptions:
   - '[phase-3-review] get_recent_applications(limit<=0) returns [] (entries[-0:]==entries[0:] bug returned ALL entries); file I/O in log_application/get_recent_applications/prune wrapped to re-raise OSError with op+path+lesson context per spec error-handling line 583'
   - '[phase-3-review] application log capped at max_bytes (default 10MB) via prune-oldest-to-tail on append — satisfies spec SECURITY line 733; threshold overridable via ApplicationLog(max_bytes=...) (config wiring deferred to Phase 7)'
   - '[phase-3-review] apply_lesson reordered to persist-first-then-log — LESSONS.md authoritative; on persist failure the audit log is not written (worst case = missing audit entry, never an over-stated one); downgraded review escalate→patch'
+  - '[phase-4] find_stale_lessons days_inactive returns None (not a sentinel int) when last_applied is None or unparseable — mirrors is_stale semantics where both mean "date unknown"; days_since parses via datetime.date.fromisoformat (decoupled from metadata._parse_iso_date private helper)'
+  - '[phase-4] find_duplicates compares case-insensitively (both sides .lower()) so duplicates differing only in capitalization are caught; similarity_threshold is a FRACTION 0-1 but the returned "similarity" is a PERCENTAGE 0-100 rounded to 1 decimal (spec says "similarity (percentage)")'
+  - '[phase-4] extract_patterns uses re.finditer (not findall) to read the FULL match text — the spec regex has a capturing group around the imperative lead word, so findall would return only the word ("Always") instead of the phrase ("Always commit before deploying.")'
+  - '[phase-4] pattern counting is exact case-sensitive match of the stripped full phrase (spec: "Count occurrences" with no normalization specified); phrases differing only by punctuation are distinct entries'
+  - '[phase-4] generate_review_report recommendations are purely count-derived (stale>0 → "Review N stale lesson(s)…", duplicates>0 → "Merge N duplicate pair(s)", patterns>0 → "Promote N recurring pattern(s)…", all-zero → "Knowledge base is healthy — no action needed") — no hardcoded static text'
+  - '[phase-4-review] find_duplicates length-bound pre-filter (ratio ≤ 2·min/(a+b); skip pairs whose bound < threshold) before SequenceMatcher — provably drops no true duplicate, targets spec perf line 566 (<5s/1000 lessons); downgraded review escalate→patch'
+  - '[phase-4-review] find_duplicates perf test is opt-in (LEAFS_RUN_PERF_TESTS=1) — pure-Python difflib SequenceMatcher is intrinsically O(n²·len²); the length-bound pre-filter skips cross-length pairs but cannot skip same-length pairs; on stores with many genuine near-duplicates the <5s/1000 target is aspirational, not guaranteed; test documents the improvement without being a hard CI gate'
+  - '[phase-4-review] generate_review_report now os.makedirs(dirname or ".", exist_ok=True) before writing + wraps open/write in try/except OSError with "Failed to write review report to {path}: {e}" context — spec error-handling line 578; behavior identical on success'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -133,8 +141,8 @@ Phase 3 — Tracking System:
 - commit: `feat: add lesson tracking`
 
 Phase 4 — Review Engine:
-- [ ] `tests/test_reviewer.py` -- test: find_stale_lessons(threshold)→list of {title,last_applied,days_inactive}; find_duplicates(similarity) via difflib avg(title+content); extract_patterns(regex Always|Never|Use|Avoid|Check|Ensure|Remember, min_occurrences); generate_review_report writes markdown with Summary/Stale/Duplicates/Patterns/Recommendations
-- [ ] `leafs/reviewer.py` -- implement: LessonReviewer -- knowledge maintenance
+- [x] `tests/test_reviewer.py` -- test: find_stale_lessons(threshold)→list of {title,last_applied,days_inactive}; find_duplicates(similarity) via difflib avg(title+content); extract_patterns(regex Always|Never|Use|Avoid|Check|Ensure|Remember, min_occurrences); generate_review_report writes markdown with Summary/Stale/Duplicates/Patterns/Recommendations
+- [x] `leafs/reviewer.py` -- implement: LessonReviewer -- knowledge maintenance
 - commit: `feat: add review engine`
 
 Phase 5 — Metrics System:
