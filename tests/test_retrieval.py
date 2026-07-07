@@ -3,6 +3,7 @@
 import tempfile
 import os
 import pytest
+from unittest import mock
 from scripts.lib.retrieval import (
     load_domain_pack,
     retrieve_layered,
@@ -95,12 +96,18 @@ class TestRetrievalLayered:
             with open(os.path.join(knowledge_dir, "backend.md"), "w") as f:
                 f.write("# Backend Knowledge\n\n- Use parameterized queries\n")
 
-            result = retrieve_layered(
-                project_root=tmpdir,
-                domains=["backend"],
-                max_items=10,
-                max_chars=1000,
-            )
+            # Mock the global LeaFS tier to an empty tmp dir so this test is
+            # hermetic — otherwise the live ~/.claude/learnings entries leak
+            # into the layered result and crowd out the markdown fixture.
+            with mock.patch(
+                "scripts.lib.retrieval.global_learnings_dir", return_value=tmpdir
+            ):
+                result = retrieve_layered(
+                    project_root=tmpdir,
+                    domains=["backend"],
+                    max_items=10,
+                    max_chars=1000,
+                )
             assert "parameterized" in result or "Backend Knowledge" in result
 
 

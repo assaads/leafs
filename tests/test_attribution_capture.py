@@ -5,6 +5,7 @@ import json
 import tempfile
 from unittest import mock
 from scripts import capture
+from scripts.lib.storage import load_pending
 
 
 def _seed_steps(path, steps):
@@ -21,8 +22,7 @@ def _run(text, steps_state):
          mock.patch.object(capture, "detect_tags", return_value=["backend"]), \
          mock.patch.object(capture, "steps_state_file", return_value=steps_state):
         capture._write_learning("correction", 0.7, text, [])
-    with open(os.path.join(tmp, "pending.yaml")) as f:
-        return json.load(f)["learnings"][-1]
+    return load_pending(tmp)[-1]
 
 
 def test_correction_attributes_to_most_recent_step(tmp_path):

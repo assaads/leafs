@@ -6,6 +6,7 @@ import os
 import tempfile
 from unittest import mock
 from scripts import capture
+from scripts.lib.storage import load_pending
 
 
 def _run_write_learning(text, file_paths=None):
@@ -16,9 +17,7 @@ def _run_write_learning(text, file_paths=None):
          mock.patch.object(capture, "detect_scope_detail", return_value=""), \
          mock.patch.object(capture, "detect_tags", return_value=["backend"]):
         capture._write_learning("correction", 0.7, text, file_paths or [])
-    import json
-    with open(os.path.join(tmp, "pending.yaml")) as f:
-        return json.load(f)["learnings"][-1]
+    return load_pending(tmp)[-1]
 
 
 class TestCaptureTrajectoryPopulation:

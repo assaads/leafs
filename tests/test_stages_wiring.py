@@ -5,7 +5,7 @@ import json
 import tempfile
 from unittest import mock
 from scripts import capture
-from scripts.lib.storage import consolidate_pending, save_pending
+from scripts.lib.storage import consolidate_pending, load_pending, save_pending
 
 
 def test_new_capture_enters_stage0(tmp_path):
@@ -16,8 +16,7 @@ def test_new_capture_enters_stage0(tmp_path):
          mock.patch.object(capture, "detect_scope_detail", return_value=""), \
          mock.patch.object(capture, "detect_tags", return_value=["backend"]):
         capture._write_learning("correction", 0.7, "no don't use fetch", [])
-    with open(os.path.join(tmp, "pending.yaml")) as f:
-        entry = json.load(f)["learnings"][-1]
+    entry = load_pending(tmp)[-1]
     assert entry["stage"] == "stage0_temporary"
     assert entry["validation_history"] == []
 

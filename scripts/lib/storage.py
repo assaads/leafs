@@ -2,7 +2,12 @@
 LeaFS — Tag-Indexed Auto-Learning System: Storage Operations
 
 Core storage library for reading/writing tag-indexed learning files.
-Uses JSON internally (stored with .yaml extension). Stdlib only.
+
+Tag files are stored as JSON (written by _write_file). ``pending.yaml`` is
+hand-authored YAML (humans/AI append ``  - rule:`` items per CLAUDE.md), so
+load_pending/save_pending use yaml.safe_load/yaml.safe_dump — NOT the JSON
+helpers. yaml.safe_load parses both YAML and JSON, so legacy JSON pending
+files still read correctly. (Bug B fix; see ~/leafs-corruption-postmortem.md.)
 """
 
 import hashlib
@@ -10,6 +15,7 @@ import json
 import os
 import re
 import glob as _glob
+import yaml  # pending.yaml is YAML; safe_load parses YAML + JSON (stdlib json.load drops YAML tiers)
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -629,14 +635,40 @@ def save_tag_file(tier_dir, tag_data):
 # ---------------------------------------------------------------------------
 
 def load_pending(tier_dir):
-    """Load pending.yaml — list of unconsolidated learnings."""
-    data = _read_file(os.path.join(tier_dir, "pending.yaml"))
-    return data.get("learnings", [])
+    """Load pending.yaml — list of unconsolidated learnings.
+
+    pending.yaml is hand-authored YAML, so this uses yaml.safe_load (NOT the
+    JSON _read_file helper, which silently returns {} for YAML -> Bug B).
+    yaml.safe_load also parses JSON, so legacy JSON pending files still read.
+    Returns [] on missing/empty/unparseable.
+    """
+    path = os.path.join(tier_dir, "pending.yaml")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    learnings = data.get("learnings", [])
+    return learnings if isinstance(learnings, list) else []
 
 
 def save_pending(tier_dir, learnings):
-    """Write pending.yaml with list of learnings."""
-    _write_file(os.path.join(tier_dir, "pending.yaml"), {"learnings": learnings})
+    """Write pending.yaml with list of learnings (YAML, single header)."""
+    path = os.path.join(tier_dir, "pending.yaml")
+    try:
+        ensure_dir(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(
+                {"learnings": learnings},
+                f,
+                sort_keys=False,
+                allow_unicode=True,
+                default_flow_style=False,
+            )
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
