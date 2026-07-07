@@ -1,0 +1,49 @@
+# leaFS Configuration -- fully-documented example
+#
+# Every key is commented. Copy to ~/.leafs/config.yaml or to
+# config/leafs_config.yaml in your project root and edit. Lines left at
+# their defaults behave identically to the shipped leafs_config.yaml.
+
+# Root directory where lesson markdown files are persisted (LESSONS.md etc).
+store_path: ./leafs-data
+
+# Directory where application logs (applications.jsonl) are written.
+log_path: ./leafs-logs
+
+# Review-engine tuning.
+review:
+  # Days since last application before a lesson is flagged stale.
+  stale_threshold_days: 30
+  # 0-1 fraction; pairs whose title+content similarity is at or above this
+  # value are reported as duplicates.
+  duplicate_similarity_threshold: 0.7
+  # Minimum occurrences of a recurring imperative phrase for it to be
+  # promoted into the "patterns" section of a review report.
+  pattern_min_occurrences: 3
+
+# Metrics export.
+metrics:
+  # Output formats supported by export_metrics(); each is a string.
+  export_formats:
+    - json
+    - prometheus
+  # Path written by export_metrics('prometheus').
+  prometheus_path: ./leafs-data/metrics/leafs.prom
+  # Path written by export_metrics('json').
+  json_path: ./leafs-data/metrics/leafs.json
+
+# Integration with external systems (git, CI, agents).
+integration:
+  # If true, leaFS commits lesson-file changes automatically (Phase 9+).
+  auto_commit: false
+  # Path to the git repo to operate on; null = current working directory.
+  git_repo: null
+
+# Defaults applied by the leafs-cli commands.
+cli:
+  # Default LessonType when --type is omitted.
+  default_lesson_type: KNOWLEDGE
+  # Default Confidence when --confidence is omitted.
+  default_confidence: MEDIUM
+  # Cap on the number of search results printed by `leafs-cli search`.
+  max_search_results: 20

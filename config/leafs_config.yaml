@@ -1,0 +1,30 @@
+# leaFS Configuration
+
+# Storage
+store_path: ./leafs-data
+log_path: ./leafs-logs
+
+# Review settings
+review:
+  stale_threshold_days: 30
+  duplicate_similarity_threshold: 0.7
+  pattern_min_occurrences: 3
+
+# Metrics
+metrics:
+  export_formats:
+    - json
+    - prometheus
+  prometheus_path: ./leafs-data/metrics/leafs.prom
+  json_path: ./leafs-data/metrics/leafs.json
+
+# Integration
+integration:
+  auto_commit: false
+  git_repo: null
+
+# CLI defaults
+cli:
+  default_lesson_type: KNOWLEDGE
+  default_confidence: MEDIUM
+  max_search_results: 20

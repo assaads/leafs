@@ -9,7 +9,9 @@ import leaFS`` is the supported public entry point.
 Design notes (see spec frontmatter ``assumptions``):
 - Default store/log paths are ``./leafs-data`` and ``./leafs-logs``; env vars
   ``LEAFS_STORE_PATH`` / ``LEAFS_LOG_PATH`` override them; an explicit
-  argument wins over both. (Config-driven defaults are deferred to Phase 7.)
+  argument wins over both. As of Phase 7, ``leafs.utils.load_config`` adds a
+  config-file layer between env and the built-in default (precedence:
+  arg > env > config-file value > built-in default).
 - ``learn`` injects a ``created_at = today`` default and a ``derived_from =
   None`` default when the caller omits them, so the common case
   ``learn(title, content)`` produces a well-formed lesson.
@@ -31,6 +33,7 @@ from leafs.core import Lesson, LessonStore
 from leafs.metrics import MetricsCollector
 from leafs.reviewer import LessonReviewer
 from leafs.tracker import LessonTracker
+from leafs.utils import load_config
 
 __all__ = ["leaFS"]
 
@@ -55,14 +58,22 @@ class leaFS:
         store_path: Optional[str] = None,
         log_path: Optional[str] = None,
     ) -> None:
+        # Config loaded once (file/env/defaults resolved in leafs.utils).
+        # Precedence for each path: explicit arg > env var > config file
+        # value > built-in default. Phase 6 arg>env>default behavior is
+        # preserved -- config is inserted between env and the built-in
+        # default.
+        self.config: dict = load_config()
         self.store_path: str = (
             store_path
             or os.environ.get("LEAFS_STORE_PATH")
+            or self.config.get("store_path")
             or _DEFAULT_STORE_PATH
         )
         self.log_path: str = (
             log_path
             or os.environ.get("LEAFS_LOG_PATH")
+            or self.config.get("log_path")
             or _DEFAULT_LOG_PATH
         )
 

@@ -72,6 +72,17 @@ assumptions:
   - '[phase-6] path resolution precedence: explicit arg > LEAFS_STORE_PATH/LEAFS_LOG_PATH env var > ./leafs-data / ./leafs-logs default; lazy import of leaFS inside test helper so ImportError stays scoped to facade tests (existing TestMetricsCollector unaffected at RED)'
   - '[phase-6] commit line has no checkbox (consistent with prior phases); Phase 6 task checkboxes (test, integration.py+__init__) flipped to [x]; NO git commit made (subagent forbidden from committing) — deferred to parent/orchestrator'
   - '[phase-6-review] test-only coverage additions (no production changes): re-exports gate test asserts all 6 re-exported names are non-None + __version__=="0.1.0"; arg>env>default test sets LEAFS_STORE_PATH/LEAFS_LOG_PATH env then constructs leaFS(arg_store,arg_log) and asserts LESSONS.md lands under arg_store not env_store (assertFalse on env_store/LESSONS.md) — env vars restored by existing TestLeaFSFacade.tearDown snapshot, no leakage'
+  - '[phase-7] hand-rolled YAML parser: flat schema only (scalars, nested tables via indent, dash-lists, null/~/bool/int/float coercion); NO flow-style/anchors/multi-doc; any parse error → {} (defaults), never raises — per resolved decision #2 + spec malformed-config edge case'
+  - '[phase-7] config precedence in leaFS.__init__: arg > env > config-file.store_path > ./leafs-data built-in default (Phase 6 arg>env>default behavior preserved; config inserted before built-in default)'
+  - '[phase-7] load_config resolves LEAFS_CONFIG_PATH env > ~/.leafs/config.yaml > config/leafs_config.yaml > DEFAULT_CONFIG; env LEAFS_STORE_PATH/LEAFS_LOG_PATH override config values'
+  - '[phase-7] repo-level config/leafs_config.yaml resolved CWD-relative (not package-relative) — matches spec mental model "run from repo root"; in pip-installed scenarios no config/ sits next to the package, so load_config returns DEFAULT_CONFIG (content-identical to the shipped yaml); test isolates cwd+HOME to make resolution deterministic'
+  - '[phase-7] inline-comment handling: # as comment only at line start or after value+whitespace (URLs with # preserved) — conservative'
+  - '[phase-7] sanitize_path raises ValueError on directory traversal escape (.. beyond base) per spec SECURITY line 731; no-base mode returns abspath without a guard'
+  - '[phase-7] bare key with no children coerces to None (look-ahead decides dict/list/None); a bare key followed by indented dash items becomes a list, by indented key:value becomes a dict'
+  - '[phase-7] load_config never raises (OSError guarded, parse_yaml returns {} on confusion → DEFAULT_CONFIG fallback) so a malformed user config cannot break leaFS construction; Phase-6 TestLeaFSFacade regression-untouched (explicit args always win, config.store_path only fills the built-in-default slot)'
+  - '[phase-7] commit line has no checkbox (consistent with prior phases); Phase 7 task checkboxes (test, config+utils+wiring) flipped to [x]; NO git commit made (subagent forbidden) — deferred to parent/orchestrator'
+  - '[phase-7-review] load_config except broadened from OSError to (OSError, UnicodeDecodeError) — non-UTF-8 bytes raise UnicodeDecodeError (a ValueError subclass, not OSError) and escaped the guard, violating the "never raises" contract; now falls back to DEFAULT_CONFIG; success/OSError paths unchanged'
+  - '[phase-7-review] home > repo precedence (load_config picks ~/.leafs/config.yaml over cwd config/leafs_config.yaml) was implemented but untested — added coverage; existing test only exercised the repo path with HOME empty'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -172,8 +183,8 @@ Phase 6 — Integration Layer:
 - commit: `feat: add integration layer`
 
 Phase 7 — Configuration:
-- [ ] `tests/test_integration.py` (config subset) -- test: hand-rolled YAML reader parses scalars/nested tables/lists/null; malformed→defaults+env; LEAFS_CONFIG_PATH override
-- [ ] `config/leafs_config.yaml` + `config/example_config.yaml` + `leafs/utils.py` + config loading in integration.py -- implement: config system
+- [x] `tests/test_integration.py` (config subset) -- test: hand-rolled YAML reader parses scalars/nested tables/lists/null; malformed→defaults+env; LEAFS_CONFIG_PATH override
+- [x] `config/leafs_config.yaml` + `config/example_config.yaml` + `leafs/utils.py` + config loading in integration.py -- implement: config system
 - commit: `feat: add configuration system`
 
 Phase 8 — CLI Tool:

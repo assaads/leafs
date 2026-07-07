@@ -583,5 +583,304 @@ class TestLeaFSFacade(unittest.TestCase):
         self.assertIn(expected_name, path)
 
 
+# ---------------------------------------------------------------------------
+# Phase 7 -- Configuration System
+# ---------------------------------------------------------------------------
+
+class TestConfig(unittest.TestCase):
+    """Phase 7 -- hand-rolled YAML reader + load_config + sanitize_path.
+
+    tempfile-isolated; each test snapshots/restores cwd, HOME, and LEAFS_*
+    env vars so config resolution is deterministic.
+    """
+
+    def setUp(self) -> None:
+        self._cwd = os.getcwd()
+        self._home = os.environ.get("HOME")
+        self._saved_env = {}
+        for k in ("LEAFS_STORE_PATH", "LEAFS_LOG_PATH", "LEAFS_CONFIG_PATH"):
+            self._saved_env[k] = os.environ.pop(k, None)
+        self.tmpdir = tempfile.mkdtemp(prefix="leafs-config-test-")
+        os.environ["HOME"] = self.tmpdir  # isolate ~/.leafs
+        os.chdir(self.tmpdir)             # isolate cwd-relative config/
+
+    def tearDown(self) -> None:
+        os.chdir(self._cwd)
+        if self._home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._home
+        for k, v in self._saved_env.items():
+            if v is not None:
+                os.environ[k] = v
+            else:
+                os.environ.pop(k, None)
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    # =====================================================================
+    # parse_yaml -- full schema round-trip
+    # =====================================================================
+    def test_parse_yaml_round_trips_full_schema(self):
+        from leafs.utils import parse_yaml
+
+        example_path = os.path.normpath(
+            os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "..",
+                "config",
+                "example_config.yaml",
+            )
+        )
+        with open(example_path, "r", encoding="utf-8") as f:
+            text = f.read()
+        cfg = parse_yaml(text)
+        # top-level scalars
+        self.assertEqual(cfg.get("store_path"), "./leafs-data")
+        self.assertEqual(cfg.get("log_path"), "./leafs-logs")
+        # nested review table
+        self.assertIn("review", cfg)
+        self.assertEqual(cfg["review"]["stale_threshold_days"], 30)
+        self.assertEqual(cfg["review"]["duplicate_similarity_threshold"], 0.7)
+        self.assertEqual(cfg["review"]["pattern_min_occurrences"], 3)
+        # nested metrics table + list value
+        self.assertIn("metrics", cfg)
+        self.assertEqual(cfg["metrics"]["export_formats"], ["json", "prometheus"])
+        self.assertEqual(
+            cfg["metrics"]["prometheus_path"], "./leafs-data/metrics/leafs.prom"
+        )
+        self.assertEqual(cfg["metrics"]["json_path"], "./leafs-data/metrics/leafs.json")
+        # nested integration table -- bool + null
+        self.assertIn("integration", cfg)
+        self.assertIs(cfg["integration"]["auto_commit"], False)
+        self.assertIsNone(cfg["integration"]["git_repo"])
+        # nested cli table
+        self.assertIn("cli", cfg)
+        self.assertEqual(cfg["cli"]["default_lesson_type"], "KNOWLEDGE")
+        self.assertEqual(cfg["cli"]["default_confidence"], "MEDIUM")
+        self.assertEqual(cfg["cli"]["max_search_results"], 20)
+
+    # =====================================================================
+    # parse_yaml -- scalar coercion
+    # =====================================================================
+    def test_parse_yaml_scalar_coercion(self):
+        from leafs.utils import parse_yaml
+
+        text = (
+            "null_val: null\n"
+            "tilde_val: ~\n"
+            "empty_val:\n"
+            "true_val: true\n"
+            "false_val: false\n"
+            "int_val: 30\n"
+            "float_val: 0.7\n"
+            'dq_val: "double"\n'
+            "sq_val: 'single'\n"
+            "str_val: hello\n"
+            "# full line comment\n"
+            "inline: value  # inline comment\n"
+        )
+        cfg = parse_yaml(text)
+        self.assertIsNone(cfg["null_val"])
+        self.assertIsNone(cfg["tilde_val"])
+        self.assertIsNone(cfg["empty_val"])
+        self.assertIs(cfg["true_val"], True)
+        self.assertIs(cfg["false_val"], False)
+        self.assertEqual(cfg["int_val"], 30)
+        self.assertIsInstance(cfg["int_val"], int)
+        self.assertEqual(cfg["float_val"], 0.7)
+        self.assertIsInstance(cfg["float_val"], float)
+        self.assertEqual(cfg["dq_val"], "double")
+        self.assertEqual(cfg["sq_val"], "single")
+        self.assertEqual(cfg["str_val"], "hello")
+        self.assertEqual(cfg["inline"], "value")
+
+    # =====================================================================
+    # parse_yaml -- malformed input never raises, returns {}
+    # =====================================================================
+    def test_parse_yaml_malformed_returns_empty_dict(self):
+        from leafs.utils import parse_yaml
+
+        garbage_inputs = [
+            "this is garbage",
+            "random text\nno colons here\n  floating indent",
+            "  dangling list item\n- not under any key",
+            "\x00\x01binary\xff junk",
+            "key without value or colon",
+        ]
+        for garbage in garbage_inputs:
+            with self.subTest(garbage=garbage):
+                result = parse_yaml(garbage)
+                self.assertEqual(
+                    result, {}, f"expected {{}} for {garbage!r}, got {result!r}"
+                )
+
+    # =====================================================================
+    # load_config -- explicit path
+    # =====================================================================
+    def test_load_config_explicit_path(self):
+        from leafs.utils import load_config
+
+        cfg_file = os.path.join(self.tmpdir, "my.yaml")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            f.write("store_path: ./custom\nlog_path: ./custom-logs\n")
+        cfg = load_config(cfg_file)
+        self.assertEqual(cfg["store_path"], "./custom")
+        self.assertEqual(cfg["log_path"], "./custom-logs")
+
+    # =====================================================================
+    # load_config -- LEAFS_CONFIG_PATH env var
+    # =====================================================================
+    def test_load_config_env_var_path(self):
+        from leafs.utils import load_config
+
+        cfg_file = os.path.join(self.tmpdir, "env.yaml")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            f.write("store_path: ./from-env-file\n")
+        os.environ["LEAFS_CONFIG_PATH"] = cfg_file
+        cfg = load_config()
+        self.assertEqual(cfg["store_path"], "./from-env-file")
+
+    # =====================================================================
+    # load_config -- cwd config/leafs_config.yaml repo default
+    # =====================================================================
+    def test_load_config_cwd_repo_default(self):
+        from leafs.utils import load_config
+
+        cfg_dir = os.path.join(self.tmpdir, "config")
+        os.makedirs(cfg_dir)
+        cfg_file = os.path.join(cfg_dir, "leafs_config.yaml")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            f.write("store_path: ./from-repo-default\n")
+        cfg = load_config()
+        self.assertEqual(cfg["store_path"], "./from-repo-default")
+
+    # =====================================================================
+    # load_config -- no file anywhere -> DEFAULT_CONFIG
+    # =====================================================================
+    def test_load_config_no_file_returns_default(self):
+        from leafs.utils import DEFAULT_CONFIG, load_config
+
+        cfg = load_config()
+        self.assertEqual(cfg, DEFAULT_CONFIG)
+        # ensure it's a copy, not the shared module dict
+        cfg["store_path"] = "./mutated"
+        from leafs.utils import DEFAULT_CONFIG as DEFAULT_AGAIN
+
+        self.assertEqual(DEFAULT_AGAIN["store_path"], "./leafs-data")
+
+    # =====================================================================
+    # load_config -- malformed file -> DEFAULT_CONFIG (graceful)
+    # =====================================================================
+    def test_load_config_malformed_file_returns_default(self):
+        from leafs.utils import DEFAULT_CONFIG, load_config
+
+        cfg_file = os.path.join(self.tmpdir, "bad.yaml")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            f.write("this is total garbage\nno colons at all\n  floating text")
+        cfg = load_config(cfg_file)
+        self.assertEqual(cfg, DEFAULT_CONFIG)
+
+    # =====================================================================
+    # load_config -- non-UTF-8 file -> DEFAULT_CONFIG (graceful)
+    # =====================================================================
+    def test_load_config_non_utf8_file_returns_default(self):
+        from leafs.utils import DEFAULT_CONFIG, load_config
+
+        cfg_file = os.path.join(self.tmpdir, "binary.yaml")
+        with open(cfg_file, "wb") as f:
+            f.write(b"\xff\xfe garbage not yaml")
+        cfg = load_config(cfg_file)
+        self.assertEqual(cfg, DEFAULT_CONFIG)
+
+    # =====================================================================
+    # load_config -- home ~/.leafs/config.yaml beats repo config/leafs_config.yaml
+    # =====================================================================
+    def test_load_config_home_beats_repo_precedence(self):
+        from leafs.utils import load_config
+
+        # HOME is tmpdir -> ~/.leafs/config.yaml == {tmpdir}/.leafs/config.yaml
+        home_dir = os.path.join(self.tmpdir, ".leafs")
+        os.makedirs(home_dir)
+        with open(
+            os.path.join(home_dir, "config.yaml"), "w", encoding="utf-8"
+        ) as f:
+            f.write("store_path: ./from-home\n")
+        # repo-level cwd default
+        cfg_dir = os.path.join(self.tmpdir, "config")
+        os.makedirs(cfg_dir)
+        with open(
+            os.path.join(cfg_dir, "leafs_config.yaml"), "w", encoding="utf-8"
+        ) as f:
+            f.write("store_path: ./from-repo\n")
+        cfg = load_config()
+        self.assertEqual(cfg["store_path"], "./from-home")
+
+    # =====================================================================
+    # load_config -- LEAFS_STORE_PATH / LEAFS_LOG_PATH env overrides
+    # =====================================================================
+    def test_load_config_env_overrides_on_top_of_file(self):
+        from leafs.utils import load_config
+
+        cfg_file = os.path.join(self.tmpdir, "my.yaml")
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            f.write("store_path: ./from-file\nlog_path: ./logs-from-file\n")
+        os.environ["LEAFS_STORE_PATH"] = "./from-env-override"
+        cfg = load_config(cfg_file)
+        self.assertEqual(cfg["store_path"], "./from-env-override")
+        # log_path not overridden -> file value preserved
+        self.assertEqual(cfg["log_path"], "./logs-from-file")
+
+    # =====================================================================
+    # sanitize_path -- normal under base, traversal escape, no-base
+    # =====================================================================
+    def test_sanitize_path_normal_under_base(self):
+        from leafs.utils import sanitize_path
+
+        resolved = sanitize_path("sub/file.txt", base="/tmp/base")
+        self.assertEqual(resolved, os.path.abspath("/tmp/base/sub/file.txt"))
+        base_abs = os.path.abspath("/tmp/base")
+        self.assertTrue(resolved.startswith(base_abs + os.sep) or resolved == base_abs)
+
+    def test_sanitize_path_traversal_escape_raises(self):
+        from leafs.utils import sanitize_path
+
+        with self.assertRaises(ValueError):
+            sanitize_path("../../etc/passwd", base="/tmp/base/deep")
+
+    def test_sanitize_path_no_base_returns_absolute(self):
+        from leafs.utils import sanitize_path
+
+        resolved = sanitize_path("./foo/bar")
+        self.assertEqual(resolved, os.path.abspath("./foo/bar"))
+
+    # =====================================================================
+    # leaFS facade -- config-driven path resolution
+    # =====================================================================
+    def test_facade_no_config_falls_to_builtin_default(self):
+        from leafs import leaFS
+
+        # cwd=tmpdir (no config/), HOME=tmpdir (no ~/.leafs), no env vars
+        fs = leaFS()
+        self.assertEqual(fs.store_path, "./leafs-data")
+        self.assertEqual(fs.log_path, "./leafs-logs")
+        # config was loaded and exposed
+        self.assertIsNotNone(getattr(fs, "config", None))
+
+    def test_facade_uses_config_file_store_path_when_no_arg_env(self):
+        from leafs import leaFS
+
+        cfg_dir = os.path.join(self.tmpdir, "config")
+        os.makedirs(cfg_dir)
+        with open(
+            os.path.join(cfg_dir, "leafs_config.yaml"), "w", encoding="utf-8"
+        ) as f:
+            f.write(
+                "store_path: ./from-config\nlog_path: ./from-config-logs\n"
+            )
+        fs = leaFS()
+        self.assertEqual(fs.store_path, "./from-config")
+        self.assertEqual(fs.log_path, "./from-config-logs")
+
+
 if __name__ == "__main__":
     unittest.main()
