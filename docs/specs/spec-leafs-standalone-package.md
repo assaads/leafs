@@ -2,7 +2,7 @@
 title: 'leaFS standalone Python package'
 type: 'feature'
 created: '2026-07-07'
-status: 'in-progress'
+status: 'in-review'
 baseline_commit: '1267e60'
 context:
   - '{project-root}/docs/leafs-standalone-package-build-prompt.md'
@@ -213,7 +213,7 @@ Phase 9 — Documentation:
 - commit: `docs: add documentation and examples`
 
 Phase 10 — Final testing:
-- [ ] success-gate verification -- run full suite, install, import, CLI, examples, perf sanity, no plugin regression
+- [x] success-gate verification -- run full suite, install, import, CLI, examples, perf sanity, no plugin regression
 - commit: `test: final testing and validation`
 
 **Acceptance Criteria:**

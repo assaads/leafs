@@ -3,3 +3,9 @@ __pycache__/
 .last_capture
 .last_consolidate
 .consolidate_counter
+
+# leaFS standalone package build artifacts (editable install)
+*.egg-info/
+*.egg-link
+build/
+dist/
