@@ -1,0 +1,174 @@
+---
+title: 'leaFS standalone Python package'
+type: 'feature'
+created: '2026-07-07'
+status: 'in-progress'
+baseline_commit: '1267e60'
+context:
+  - '{project-root}/docs/leafs-standalone-package-build-prompt.md'
+assumptions:
+  - '[skipped-question] 5 resolved decisions accepted verbatim (layout, hand-rolled YAML, unittest+pytest, __init__ export, phase order) — task instructed not to re-ask'
+  - '[workaround] DeepSeek review script (~/.claude/scripts/code-review.py) + API key absent — review_mode: fallback-agent (same-model general-purpose subagent, six-lens focus); resilient, non-blocking'
+  - '[interpretation] {implementation_artifacts} resolved to docs/specs/ (no _bmad/bmm/config.yaml present)'
+  - '[interpretation] spec file-structure "init.py" is a typo → use __init__.py (confirmed by resolved decision 4: from leafs import leaFS)'
+  - '[inferred-requirement] CLI logic lives in leafs/cli.py (importable, testable); scripts/leafs-cli.py is a thin executable shim; setup.py console_scripts = leafs-cli=leafs.cli:main — avoids making the plugin scripts/ dir a package'
+  - '[default-config] plan auto-approved (no human gate after plan phase) — step-02 CHECKPOINT 1'
+  - '[default-config] oversize spec (>1600 tokens) kept, not split — accept context-rot risk; 10 phases are cumulative dependencies, not splittable goals'
+  - '[phase-1] enum serialization uses .name (string) in to_dict; from_dict coerces name-strings back to enum members — recommended default, round-trip stable'
+  - '[phase-1] is_stale treats ACTIVE + last_applied=None as stale (never-applied ≠ fresh) — matches design-notes line 148 decision'
+  - '[phase-1] applied_count==success_count+failure_count invariant validated in __post_init__ as success_count<=applied_count (failure_count derived property = applied_count-success_count, equation is tautological otherwise)'
+  - '[phase-1] from_dict falls back to defaults on invalid enum-name / unparseable number rather than raising — graceful parse per spec edge-case "parse gracefully"; only hard validation errors (success_rate range, count invariant) raise'
+  - '[phase-1] did NOT enforce "only PROVISIONAL lessons have grace_until" — not in Phase-1 validation requirements, untested, and enforcing would break cross-status grace usage; deferred'
+  - '[phase-1] created_at auto-set via datetime.date.today().isoformat() in __post_init__ — no time mocking; is_stale/is_grace_expired also use date.today()'
+  - '[phase-1-review] enforced PROVISIONAL-only grace_until as hard validation rule per spec line 201 — downgraded review escalate→patch, spec resolves the ambiguity'
+  - '[phase-1-review] is_stale unparseable last_applied now returns True (stale) to match None behavior — both mean "date unknown"; was asymmetric bug returning False for garbage strings'
+  - '[phase-1-review] record_application validates time_saved>=0 → ValueError (negative time_saved nonsensical, matches "invalid metadata raises ValueError")'
+review_mode: 'fallback-agent'
+research_mode: 'tavily'
+research_notes:
+  - '[plan] Prometheus textfile format: # HELP name desc / # TYPE name gauge / name{labels} value — spec layout confirmed correct (matches Node Exporter textfile collector; gauge valid for snapshot metrics) (src: o11y.eu, OpenMetrics spec, sysdig)'
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Problem:** The leaFS learning system currently exists only as a Claude Code plugin (hooks + scripts/lib) tightly coupled to this repo. There is no repo-agnostic, dependency-free way for any AI agent, CI workflow, or arbitrary codebase to capture/track/review lessons learned.
+
+**Approach:** Build a SEPARATE standalone Python package `leafs` (stdlib-only) at repo root, additive to the existing plugin. 6 components: metadata engine, lesson store (markdown), tracker (JSONL), review engine, metrics (JSON+Prometheus), integration facade + CLI. 10 cumulative phases, TDD per phase, per-step review, commit per phase.
+
+## Boundaries & Constraints
+
+**Always:**
+- Build ADDITIVELY at repo root: `leafs/`, `config/`, `examples/`, `scripts/leafs-cli.py`, the 4 test files inside existing `tests/`, `setup.py`/`requirements.txt` at root.
+- Python standard library ONLY — no PyYAML, no external deps. Hand-rolled minimal YAML reader for `leafs_config.yaml`.
+- TDD: RED (failing test) → GREEN → REFACTOR for every production task. DeepSeek(fallback-agent) review after every implementation step.
+- `from leafs import leaFS` must work (facade class exported from `leafs/__init__.py`).
+- Type hints + docstrings on all public classes/methods; PEP 8; dataclasses + enums.
+- Commit per phase with the spec's exact commit messages.
+
+**Ask First:** (none — all decisions resolved in the build prompt)
+
+**Never:**
+- Modify, refactor, rename, or break the existing plugin, its `hooks/`, its `scripts/` files, or its tests. No `scripts/__init__.py` (would make plugin scripts/ a package).
+- Modify the ROOT `README.md` (plugin docs) — package README lives at `leafs/README.md`.
+- Add PyYAML or any external dependency.
+- Execute code from lesson content (parse only); perform network ops in core.
+
+## I/O & Edge-Case Matrix
+
+| Scenario | Input / State | Expected Output / Behavior | Error Handling |
+|----------|---------------|----------------------------|----------------|
+| learn lesson | title+content | Lesson returned, persisted to LESSONS.md | N/A |
+| search | query substring | case-insensitive partial match list | empty list if none |
+| apply non-existent lesson | bad title | return False | no crash |
+| update metadata of missing lesson | bad title | raise ValueError | field-named message |
+| empty LESSONS.md | no file | create header, 0 lessons | defaults |
+| lesson missing metadata block | partial markdown | defaults, parse gracefully | skip invalid entries |
+| invalid metadata value | success_rate=150 | raise ValueError | specific field name |
+| malformed config.yaml | bad YAML | fall back to defaults + env vars | never crash |
+| store/log path missing | absent dir | create on init | mkdir parents |
+
+</frozen-after-approval>
+
+## Code Map
+
+- `leafs/__init__.py` -- package exports: `leaFS`, `Lesson`, `LessonStore`, `LessonMetadata`, enums, `__version__ = "0.1.0"`
+- `leafs/metadata.py` -- LessonMetadata dataclass + Confidence/Status/LessonType enums + to_dict/from_dict/record_application/is_stale/is_grace_expired
+- `leafs/core.py` -- Lesson (title/content/metadata/file_path) + LessonStore (markdown CRUD/search/tag)
+- `leafs/tracker.py` -- ApplicationLog (JSONL) + LessonTracker.apply_lesson/get_lesson_statistics
+- `leafs/reviewer.py` -- LessonReviewer: stale/duplicates(difflib)/patterns(regex)/report
+- `leafs/metrics.py` -- MetricsCollector: collect_metrics/export_json/export_prometheus
+- `leafs/integration.py` -- `leaFS` facade class + config loading (YAML reader + env vars)
+- `leafs/cli.py` -- argparse subcommands (importable, entry-point target)
+- `leafs/utils.py` -- tiny YAML reader (scalars/tables/lists/null) + path sanitization
+- `scripts/leafs-cli.py` -- thin executable shim → `leafs.cli:main`
+- `config/leafs_config.yaml` + `config/example_config.yaml` -- default + documented config
+- `tests/test_core.py` / `test_tracker.py` / `test_reviewer.py` / `test_integration.py` -- the 4 spec test files (unittest API, tempfile isolation)
+- `examples/agent_integration.py` + `examples/development_workflow.py` -- runnable examples
+- `leafs/README.md`, `LICENSE` (MIT), `setup.py`, `requirements.txt` -- docs/packaging
+
+## Tasks & Acceptance
+
+**Execution (TDD — tests first, always; one RED→GREEN→REFACTOR + review + commit per phase):**
+
+Phase 1 — Metadata Engine:
+- [x] `tests/test_core.py` -- test: LessonMetadata defaults, to_dict/from_dict round-trip, record_application updates counts+success_rate+confidence auto-adjust (3+success=HIGH, 1+=MEDIUM, failure=LOW), is_stale(days), is_grace_expired, validation (success_rate 0-100 raises ValueError)
+- [x] `leafs/metadata.py` -- implement: dataclass + 3 enums + 5 methods + validation -- foundational schema all components depend on
+- commit: `feat: add metadata schema`
+
+Phase 2 — Lesson Store:
+- [ ] `tests/test_core.py` -- test: Lesson markdown to_markdown/from_markdown round-trip (## Title, **_leaFS_METADATA_** block, --- sep, _Last updated_ header); LessonStore add/get/get_all/get_active/update_metadata/delete/search(case-insensitive partial)/get_by_tag; load existing LESSONS.md; edge: missing metadata→defaults, empty file→header
+- [ ] `leafs/core.py` -- implement: Lesson + LessonStore + markdown parse/generate -- persistence layer
+- commit: `feat: add lesson store`
+
+Phase 3 — Tracking System:
+- [ ] `tests/test_tracker.py` -- test: ApplicationLog write+read JSONL (timestamp/lesson_title/success/time_saved/context); LessonTracker.apply_lesson returns bool, logs, updates metadata, saves store, grace-expiry on failure; get_lesson_statistics dict; apply non-existent→False
+- [ ] `leafs/tracker.py` -- implement: ApplicationLog + LessonTracker -- application tracking
+- commit: `feat: add lesson tracking`
+
+Phase 4 — Review Engine:
+- [ ] `tests/test_reviewer.py` -- test: find_stale_lessons(threshold)→list of {title,last_applied,days_inactive}; find_duplicates(similarity) via difflib avg(title+content); extract_patterns(regex Always|Never|Use|Avoid|Check|Ensure|Remember, min_occurrences); generate_review_report writes markdown with Summary/Stale/Duplicates/Patterns/Recommendations
+- [ ] `leafs/reviewer.py` -- implement: LessonReviewer -- knowledge maintenance
+- commit: `feat: add review engine`
+
+Phase 5 — Metrics System:
+- [ ] `tests/test_integration.py` (metrics subset) -- test: collect_metrics returns all 9 keys; export_json writes valid JSON; export_prometheus writes HELP/TYPE/gauge/value lines (grounded format)
+- [ ] `leafs/metrics.py` -- implement: MetricsCollector + 2 exporters -- observability
+- commit: `feat: add metrics system`
+
+Phase 6 — Integration Layer:
+- [ ] `tests/test_integration.py` -- test: leaFS facade learn/apply/search/get_lesson/get_all/review/get_metrics/export_metrics; `from leafs import leaFS` works; env var LEAFS_STORE_PATH/LEAFS_LOG_PATH overrides; persistence across instances
+- [ ] `leafs/integration.py` + `leafs/__init__.py` -- implement: facade + public API exports -- single entry point
+- commit: `feat: add integration layer`
+
+Phase 7 — Configuration:
+- [ ] `tests/test_integration.py` (config subset) -- test: hand-rolled YAML reader parses scalars/nested tables/lists/null; malformed→defaults+env; LEAFS_CONFIG_PATH override
+- [ ] `config/leafs_config.yaml` + `config/example_config.yaml` + `leafs/utils.py` + config loading in integration.py -- implement: config system
+- commit: `feat: add configuration system`
+
+Phase 8 — CLI Tool:
+- [ ] `tests/test_integration.py` (cli subset) -- test: leafs.cli.main with argv for learn/apply/search/list/review/metrics; --store/--log globals; graceful errors
+- [ ] `leafs/cli.py` + `scripts/leafs-cli.py` + setup.py entry_point -- implement: CLI -- human/agent ergonomics
+- commit: `feat: add CLI tool`
+
+Phase 9 — Documentation:
+- [ ] (no new tests) -- create leafs/README.md (overview/quickstart/architecture/API/CLI/config/examples/metrics), LICENSE(MIT), setup.py, requirements.txt, examples/*.py -- usage surface
+- commit: `docs: add documentation and examples`
+
+Phase 10 — Final testing:
+- [ ] success-gate verification -- run full suite, install, import, CLI, examples, perf sanity, no plugin regression
+- commit: `test: final testing and validation`
+
+**Acceptance Criteria:**
+- Given clean repo, when `pip install -e .`, then `from leafs import leaFS` succeeds and `leaFS().learn("Test","Content")` works.
+- Given a learned+applied lesson, when `leafs.get_metrics()`, then `total_lessons==1` and `total_applications==1`.
+- Given `pytest tests/`, then ALL tests (new + existing plugin) pass — zero regressions.
+- Given `leafs-cli learn "T" "C"`, then lesson persisted and `leafs-cli list` shows it.
+- Given 1000 lessons, when search, then <100ms (perf sanity check, not hard-gated in CI).
+
+## Spec Change Log
+
+(empty — populated by step-04 review loops if any)
+
+## Design Notes
+
+- **Metadata auto-adjust:** record_application(success,time) increments applied_count/total_attempts; on success success_count++ and time_saved_minutes+=time; success_rate = 100*success_count/total_attempts (default 100.0 when 0 attempts). confidence: ≥3 successes→HIGH, ≥1→MEDIUM, any failure since... keep simple: derived from success_count (3+=HIGH,1-2=MEDIUM,0=LOW) — matches spec rule "3+ successes=HIGH, 1+=MEDIUM, failure=LOW". applied_count must equal success_count + failure_count (failure_count = applied_count - success_count).
+- **Staleness:** only ACTIVE lessons can be stale. is_stale compares last_applied (YYYY-MM-DD) to today via (today - date).days >= threshold. last_applied None → not stale (never applied ≠ stale) OR treat never-applied as stale? Spec: "Detect stale lessons (no recent application)". Treat None last_applied AND ACTIVE as stale (never used). Decision: is_stale returns True if ACTIVE and (last_applied is None or days>=threshold). Documented.
+- **Markdown format:** file = `_Last updated: {ts}_` header line, then lessons each `## {title}` + content + metadata block ending `**_leaFS_METADATA_**` with `- **Field:** value` bullets, separated by `---`.
+- **Hand-rolled YAML:** line-based parser — top-level `key: value` scalars, nested `key:` then indented `subkey: value` or `- item` lists, `null`/`~`→None, ints/floats/bools coerced. On ANY parse error → defaults + env. No flow style, no anchors (out of scope).
+- **Prometheus:** confirmed format (research_note) — `# HELP leafs_X desc`, `# TYPE leafs_X gauge`, `leafs_X value`. last_updated as gauge value (unix seconds).
+
+## Verification
+
+**Commands:**
+- `python -m pytest tests/ -q` -- all tests pass (new + existing plugin, zero regression)
+- `pip install -e . && python -c "from leafs import leaFS; print('ok')"` -- install + import works
+- `leafs-cli learn "T" "C" && leafs-cli list` -- CLI end-to-end
+- `python examples/agent_integration.py && python examples/development_workflow.py` -- examples run clean
+- `python -m pytest tests/test_core.py tests/test_tracker.py tests/test_reviewer.py tests/test_integration.py -q` -- the 4 new test files green
+
+**Manual checks:**
+- Acceptance-test script from spec (Test 1-4) passes
+- ROOT README.md unchanged: `git diff master -- README.md` empty
+- Plugin scripts untouched: `git diff master -- hooks/ scripts/lib scripts/*.py` empty
