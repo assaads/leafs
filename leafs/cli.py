@@ -1,0 +1,202 @@
+"""leaFS command-line interface.
+
+Phase 8 of the standalone package. ``main`` is importable and testable
+(``from leafs.cli import main``); ``scripts/leafs-cli.py`` is a thin shim
+that calls it, and ``setup.py`` wires ``leafs-cli=leafs.cli:main`` as a
+console_scripts entry point. Stdlib-only (argparse).
+
+Design notes (see spec frontmatter ``assumptions``):
+- ``main(argv=None) -> int`` takes an optional argv for testability and
+  returns an exit code (0 success, non-zero on error); errors are printed
+  to stderr.
+- ``--store`` / ``--log`` are global flags accepted by every subcommand
+  (declared on a shared parent parser so they may appear AFTER the
+  subcommand, e.g. ``leafs-cli learn T C --store X --log Y``). When
+  omitted they fall through to the facade's arg > env > config > default
+  resolution.
+- ``learn`` forwards ``--type`` / ``--confidence`` / ``--tags`` to the
+  facade; the store coerces enum-name strings to enum members via
+  ``LessonMetadata.from_dict``, so CLI callers use plain strings.
+- ``apply`` exits 1 with a clear message when the lesson is missing
+  (facade returns False); success exits 0.
+- Unexpected exceptions at the CLI boundary are caught and reported as a
+  non-zero exit with a helpful stderr message (never a traceback to the
+  end user).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Optional, Sequence
+
+from leafs.integration import leaFS
+
+__all__ = ["main"]
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Construct the argparse parser with all subcommands.
+
+    ``--store`` / ``--log`` are declared on a shared parent parser so each
+    subcommand accepts them (the flags follow the subcommand on the CLI).
+    """
+    parser = argparse.ArgumentParser(
+        prog="leafs-cli",
+        description="leaFS -- learn, apply, search, review, and measure lessons.",
+    )
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--store", default=None, help="store directory path")
+    common.add_argument("--log", default=None, help="log directory path")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # learn -------------------------------------------------------------
+    p_learn = sub.add_parser(
+        "learn", parents=[common], help="create and persist a lesson"
+    )
+    p_learn.add_argument("title", help="lesson title (single line)")
+    p_learn.add_argument("content", help="lesson content (free-form markdown)")
+    p_learn.add_argument(
+        "--type",
+        dest="lesson_type",
+        default="KNOWLEDGE",
+        help="lesson type: HARNESS, WEIGHT, or KNOWLEDGE (default KNOWLEDGE)",
+    )
+    p_learn.add_argument(
+        "--confidence",
+        default="MEDIUM",
+        help="confidence: HIGH, MEDIUM, or LOW (default MEDIUM)",
+    )
+    p_learn.add_argument(
+        "--tags", nargs="+", default=[], help="tags for the lesson"
+    )
+
+    # apply -------------------------------------------------------------
+    p_apply = sub.add_parser(
+        "apply", parents=[common], help="record an application of a lesson"
+    )
+    p_apply.add_argument("title", help="lesson title to apply")
+    p_apply.add_argument(
+        "--failed",
+        action="store_true",
+        help="record the application as unsuccessful (default: success)",
+    )
+    p_apply.add_argument(
+        "--time-saved", type=int, default=0, help="minutes saved (default 0)"
+    )
+    p_apply.add_argument(
+        "--context", default="", help="free-form application context"
+    )
+
+    # search ------------------------------------------------------------
+    p_search = sub.add_parser(
+        "search", parents=[common], help="search lessons by query"
+    )
+    p_search.add_argument("query", help="search query")
+
+    # list --------------------------------------------------------------
+    sub.add_parser("list", parents=[common], help="list all lesson titles")
+
+    # review ------------------------------------------------------------
+    p_review = sub.add_parser(
+        "review", parents=[common], help="generate a markdown review report"
+    )
+    p_review.add_argument(
+        "--output", default=None, help="output report path (default under store)"
+    )
+
+    # metrics -----------------------------------------------------------
+    p_metrics = sub.add_parser(
+        "metrics", parents=[common], help="export metrics as json or prometheus"
+    )
+    # NOTE: --format is validated by the facade (export_metrics raises
+    # ValueError on an unknown format) rather than via argparse choices=, so
+    # an invalid value surfaces as a graceful non-zero exit with a helpful
+    # stderr message instead of argparse's SystemExit(2). The facade is the
+    # single source of truth for valid formats (json/prometheus).
+    p_metrics.add_argument(
+        "--format",
+        default="json",
+        help="export format: json or prometheus (default json)",
+    )
+    p_metrics.add_argument(
+        "--output", default=None, help="output metrics path (default under store)"
+    )
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Run the leaFS CLI. Returns 0 on success, non-zero on error.
+
+    ``argv`` defaults to ``sys.argv[1:]`` when ``None`` (production). Tests
+    pass an explicit list so no subprocess is needed.
+    """
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    fs = leaFS(args.store, args.log)
+    cmd = args.command
+
+    try:
+        if cmd == "learn":
+            fs.learn(
+                args.title,
+                args.content,
+                lesson_type=args.lesson_type,
+                confidence=args.confidence,
+                tags=args.tags,
+            )
+            print(f"Learned: {args.title}")
+            return 0
+
+        if cmd == "apply":
+            ok = fs.apply(
+                args.title,
+                success=not args.failed,
+                time_saved=args.time_saved,
+                context=args.context,
+            )
+            if not ok:
+                print(
+                    f"Error: lesson not found: {args.title}", file=sys.stderr
+                )
+                return 1
+            print(f"Applied: {args.title}")
+            return 0
+
+        if cmd == "search":
+            results = fs.search(args.query)
+            if not results:
+                print("No matches found.")
+                return 0
+            for lesson in results:
+                print(lesson.title)
+            return 0
+
+        if cmd == "list":
+            for lesson in fs.get_all_lessons():
+                print(lesson.title)
+            return 0
+
+        if cmd == "review":
+            path = fs.review(args.output)
+            print(f"Review report: {path}")
+            return 0
+
+        if cmd == "metrics":
+            path = fs.export_metrics(args.format, args.output)
+            print(f"Metrics exported: {path}")
+            return 0
+
+    except Exception as exc:  # noqa: BLE001 -- CLI boundary: graceful errors
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    # Unreachable when subparsers are required, but guard defensively.
+    parser.print_help(sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

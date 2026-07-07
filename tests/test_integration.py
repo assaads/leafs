@@ -882,5 +882,201 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(fs.log_path, "./from-config-logs")
 
 
+# ---------------------------------------------------------------------------
+# Phase 8 -- CLI Tool
+# ---------------------------------------------------------------------------
+
+
+class TestCLI(unittest.TestCase):
+    """leafs.cli.main: argparse subcommands, --store/--log globals, errors."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="leafs-cli-test-")
+        self.store = os.path.join(self.tmpdir, "store")
+        self.log = os.path.join(self.tmpdir, "log")
+        os.makedirs(self.store, exist_ok=True)
+        os.makedirs(self.log, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _run(self, argv):
+        """Invoke CLI main; capture stdout+stderr; return (rc, out, err)."""
+        import contextlib
+        import io
+
+        from leafs.cli import main
+
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def _learn_basic(self):
+        return self._run(
+            ["learn", "Title", "Content", "--store", self.store, "--log", self.log]
+        )
+
+    # ---- learn --------------------------------------------------------
+    def test_learn_returns_zero_and_prints_confirmation(self):
+        rc, out, _ = self._learn_basic()
+        self.assertEqual(rc, 0)
+        self.assertIn("Title", out)
+
+    def test_learn_persists_lesson_to_store(self):
+        self._learn_basic()
+        from leafs import leaFS
+
+        lesson = leaFS(self.store, self.log).get_lesson("Title")
+        self.assertIsNotNone(lesson)
+        self.assertEqual(lesson.content, "Content")
+
+    def test_learn_with_type_confidence_tags_reflects_in_metadata(self):
+        rc, out, _ = self._run(
+            [
+                "learn", "T", "C",
+                "--type", "HARNESS",
+                "--confidence", "HIGH",
+                "--tags", "a", "b",
+                "--store", self.store, "--log", self.log,
+            ]
+        )
+        self.assertEqual(rc, 0)
+        from leafs import leaFS
+        from leafs.metadata import Confidence, LessonType
+
+        lesson = leaFS(self.store, self.log).get_lesson("T")
+        self.assertIsNotNone(lesson)
+        self.assertEqual(lesson.metadata.lesson_type, LessonType.HARNESS)
+        self.assertEqual(lesson.metadata.confidence, Confidence.HIGH)
+        self.assertEqual(lesson.metadata.tags, ["a", "b"])
+
+    # ---- list ---------------------------------------------------------
+    def test_list_prints_learned_title(self):
+        self._learn_basic()
+        rc, out, _ = self._run(["list", "--store", self.store, "--log", self.log])
+        self.assertEqual(rc, 0)
+        self.assertIn("Title", out)
+
+    # ---- search -------------------------------------------------------
+    def test_search_finds_matching_title(self):
+        self._learn_basic()
+        rc, out, _ = self._run(
+            ["search", "Tit", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("Title", out)
+
+    def test_search_no_match_returns_zero_and_prints_no_title(self):
+        self._learn_basic()
+        rc, out, _ = self._run(
+            ["search", "zzzznope", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Title", out)
+
+    # ---- apply --------------------------------------------------------
+    def test_apply_success_returns_zero(self):
+        self._learn_basic()
+        rc, out, _ = self._run(
+            ["apply", "Title", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+
+    def test_apply_failed_flag_routes_to_unsuccessful_path(self):
+        self._learn_basic()
+        rc, out, _ = self._run(
+            ["apply", "Title", "--failed", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+        from leafs import leaFS
+
+        lesson = leaFS(self.store, self.log).get_lesson("Title")
+        self.assertEqual(lesson.metadata.applied_count, 1)
+        self.assertEqual(lesson.metadata.success_count, 0)
+
+    def test_apply_missing_lesson_returns_nonzero(self):
+        rc, out, err = self._run(
+            ["apply", "Nonexistent", "--store", self.store, "--log", self.log]
+        )
+        self.assertNotEqual(rc, 0)
+        combined = out + err
+        self.assertTrue(len(combined.strip()) > 0)
+
+    # ---- review -------------------------------------------------------
+    def test_review_writes_report_file_and_prints_path(self):
+        self._learn_basic()
+        rc, out, _ = self._run(
+            ["review", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("Review report:", out)
+        path = out.split("Review report:", 1)[1].strip().splitlines()[0]
+        self.assertTrue(os.path.exists(path))
+
+    # ---- metrics ------------------------------------------------------
+    def test_metrics_json_writes_file_and_prints_path(self):
+        self._learn_basic()
+        rc, out, _ = self._run(
+            ["metrics", "--format", "json", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("Metrics exported:", out)
+        path = out.split("Metrics exported:", 1)[1].strip().splitlines()[0]
+        self.assertTrue(os.path.exists(path))
+        with open(path) as f:
+            data = json.load(f)
+        self.assertIsInstance(data, dict)
+
+    def test_metrics_prometheus_writes_file_and_prints_path(self):
+        self._learn_basic()
+        rc, out, _ = self._run(
+            [
+                "metrics", "--format", "prometheus",
+                "--store", self.store, "--log", self.log,
+            ]
+        )
+        self.assertEqual(rc, 0)
+        path = out.split("Metrics exported:", 1)[1].strip().splitlines()[0]
+        self.assertTrue(os.path.exists(path))
+
+    def test_metrics_unknown_format_returns_nonzero(self):
+        self._learn_basic()
+        rc, out, err = self._run(
+            ["metrics", "--format", "bogus", "--store", self.store, "--log", self.log]
+        )
+        self.assertNotEqual(rc, 0)
+        combined = out + err
+        self.assertTrue(len(combined.strip()) > 0)
+
+    # ---- apply --log routing ------------------------------------------
+    def test_apply_writes_application_log_under_log_dir(self):
+        # --log is a global: apply() must record to the tracker's log_path
+        # (applications.jsonl under the --log directory).
+        self._learn_basic()
+        rc, _, _ = self._run(
+            ["apply", "Title", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(
+            os.path.exists(os.path.join(self.log, "applications.jsonl")),
+            "apply() should record the application under the --log dir",
+        )
+
+    # ---- learn duplicate title ----------------------------------------
+    def test_duplicate_title_learn_returns_nonzero(self):
+        # add_lesson raises ValueError on duplicate title; the CLI's generic
+        # except must catch it and return non-zero without propagating.
+        rc1, _, _ = self._run(
+            ["learn", "Dup", "content", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc1, 0)
+        rc2, _, _ = self._run(
+            ["learn", "Dup", "content", "--store", self.store, "--log", self.log]
+        )
+        self.assertNotEqual(rc2, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -83,6 +83,16 @@ assumptions:
   - '[phase-7] commit line has no checkbox (consistent with prior phases); Phase 7 task checkboxes (test, config+utils+wiring) flipped to [x]; NO git commit made (subagent forbidden) — deferred to parent/orchestrator'
   - '[phase-7-review] load_config except broadened from OSError to (OSError, UnicodeDecodeError) — non-UTF-8 bytes raise UnicodeDecodeError (a ValueError subclass, not OSError) and escaped the guard, violating the "never raises" contract; now falls back to DEFAULT_CONFIG; success/OSError paths unchanged'
   - '[phase-7-review] home > repo precedence (load_config picks ~/.leafs/config.yaml over cwd config/leafs_config.yaml) was implemented but untested — added coverage; existing test only exercised the repo path with HOME empty'
+  - '[phase-8] CLI main(argv=None) takes optional argv (defaults to sys.argv[1:]) for testability; returns int exit code (0 success, non-zero on error); errors printed to stderr'
+  - '[phase-8] apply on missing lesson → exit code 1 + helpful stderr message (facade returns False, not silent); apply success → 0'
+  - '[phase-8] scripts/leafs-cli.py is a thin shim (no scripts/__init__.py — keeps plugin scripts/ a non-package); setup.py entry_points console_scripts leafs-cli=leafs.cli:main'
+  - '[phase-8] Phase 8 setup.py is minimal-functional (name/version 0.1.0/packages/entry_points/python_requires>=3.11); Phase 9 enriches with full metadata/author/license/long_description'
+  - '[phase-8] --store/--log declared on a shared parent parser so they appear AFTER the subcommand (e.g. `leafs-cli learn T C --store X`); when omitted, facade resolves arg>env>config>default'
+  - '[phase-8] --format NOT given argparse choices= (would SystemExit(2) on bogus, bypassing main() return); facade export_metrics is the single validator → ValueError caught → graceful exit 1 with helpful message naming valid formats'
+  - '[phase-8] learn forwards --type/--confidence/--tags as strings; LessonStore.add_lesson→LessonMetadata.from_dict coerces enum-name strings to enum members (HARNESS→LessonType.HARNESS) so metadata comparisons against enum members hold'
+  - '[phase-8] bare `python3 scripts/leafs-cli.py` pre-install raises ModuleNotFoundError (scripts/ dir on sys.path, not repo root) — expected; shim is a console_scripts entry_point target, resolves post `pip install -e .` (spec verification: pip install -e . && leafs-cli ...)'
+  - '[phase-8] commit line has no checkbox (consistent with prior phases); Phase 8 task checkboxes (test, cli+shim+setup.py) flipped to [x]; NO git commit made (subagent forbidden) — deferred to parent/orchestrator'
+  - '[phase-8-review] folded 2 defer coverage tests into TestCLI: --log routing assertion (apply writes applications.jsonl under --log dir) + dup-title CLI learn returns non-zero — cheap enough to fold rather than defer'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -188,8 +198,8 @@ Phase 7 — Configuration:
 - commit: `feat: add configuration system`
 
 Phase 8 — CLI Tool:
-- [ ] `tests/test_integration.py` (cli subset) -- test: leafs.cli.main with argv for learn/apply/search/list/review/metrics; --store/--log globals; graceful errors
-- [ ] `leafs/cli.py` + `scripts/leafs-cli.py` + setup.py entry_point -- implement: CLI -- human/agent ergonomics
+- [x] `tests/test_integration.py` (cli subset) -- test: leafs.cli.main with argv for learn/apply/search/list/review/metrics; --store/--log globals; graceful errors
+- [x] `leafs/cli.py` + `scripts/leafs-cli.py` + setup.py entry_point -- implement: CLI -- human/agent ergonomics
 - commit: `feat: add CLI tool`
 
 Phase 9 — Documentation:
