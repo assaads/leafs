@@ -23,6 +23,20 @@ assumptions:
   - '[phase-1-review] enforced PROVISIONAL-only grace_until as hard validation rule per spec line 201 — downgraded review escalate→patch, spec resolves the ambiguity'
   - '[phase-1-review] is_stale unparseable last_applied now returns True (stale) to match None behavior — both mean "date unknown"; was asymmetric bug returning False for garbage strings'
   - '[phase-1-review] record_application validates time_saved>=0 → ValueError (negative time_saved nonsensical, matches "invalid metadata raises ValueError")'
+  - '[phase-2] metadata sentinel **_leaFS_METADATA_** placed as the LAST line of each lesson block (after the bullets) per spec wording "metadata block ends with"; parser scans bullet lines between the ## header and the sentinel to delimit content vs metadata'
+  - '[phase-2] tags serialized as a single-line JSON array string on one bullet (- **tags:** ["a","b"]) parsed back via json.loads — comma-split is ambiguous for tags containing commas; empty list → []'
+  - '[phase-2] _Last updated: timestamp uses datetime.datetime.now().isoformat() (full ISO 8601 with microseconds), regenerated on every _save_lessons'
+  - '[phase-2] nullable metadata fields serialize None as the literal string "None"; parser converts the string "None" back to None before from_dict — round-trip stable'
+  - '[phase-2] every metadata field emitted as a bullet (full to_dict round-trip); enum fields use .name string consistent with Phase 1'
+  - '[phase-2] delete_lesson is no-op + returns bool (True if removed, False if absent) — chose no-op+bool over raise for idempotent delete ergonomics'
+  - '[phase-2] add_lesson with duplicate title raises ValueError (flag, no silent overwrite) per edge-case 4'
+  - '[phase-2] duplicate titles WITHIN a loaded file: dict assignment dedupes, last definition wins, no crash — load is best-effort'
+  - '[phase-2] from_markdown raises ValueError if no "## " header; missing metadata block (no sentinel) → defaults (graceful). _load_lessons catches (ValueError,KeyError,IndexError,TypeError) and skips invalid chunks — partial load beats total failure'
+  - '[phase-2] update_lesson_metadata rebuilds metadata via merged-dict from_dict (current to_dict + updates) so __post_init__ validation re-runs — invalid values raise ValueError with field name per edge-case 8'
+  - '[phase-2] lesson separator is any line matching ^---\\s*$ (regex multiline) — content containing a lone --- line would over-split; accepted edge, dropped chunks have no header and get skipped'
+  - '[phase-2-review] content structural-token escaping (escape \\ first, then prefix colliding lines: ## / --- / sentinel / - **X:**) for provably-lossless round-trip — only approach meeting spec #1 lossless requirement; fence-only/reject alternatives are incomplete/lossy; downgraded review escalate→patch. SUPERSEDES the prior "lone --- over-splits" accepted-edge: content --- is now stored as \\--- so it no longer matches ^---\\s*$; round-trip verified lossless through full LessonStore save->reload for horizontal rules, sentinel lines, metadata-bullet-like lines, subheadings, backslashes, and combinations'
+  - '[phase-2-review] title single-line enforced (ValueError on \\n) — header line must be unambiguous; title is the only payload on the ## header line so a newline would corrupt the parse'
+  - '[phase-2-review] escape/unescape is a paired contract: legacy unescaped content whose lines legitimately start with a single \\ would have that \\ dropped on read — accepted trade-off (new writes always escape); only affects \\-leading content lines which are rare and were never spec-guaranteed before this patch'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -98,8 +112,8 @@ Phase 1 — Metadata Engine:
 - commit: `feat: add metadata schema`
 
 Phase 2 — Lesson Store:
-- [ ] `tests/test_core.py` -- test: Lesson markdown to_markdown/from_markdown round-trip (## Title, **_leaFS_METADATA_** block, --- sep, _Last updated_ header); LessonStore add/get/get_all/get_active/update_metadata/delete/search(case-insensitive partial)/get_by_tag; load existing LESSONS.md; edge: missing metadata→defaults, empty file→header
-- [ ] `leafs/core.py` -- implement: Lesson + LessonStore + markdown parse/generate -- persistence layer
+- [x] `tests/test_core.py` -- test: Lesson markdown to_markdown/from_markdown round-trip (## Title, **_leaFS_METADATA_** block, --- sep, _Last updated_ header); LessonStore add/get/get_all/get_active/update_metadata/delete/search(case-insensitive partial)/get_by_tag; load existing LESSONS.md; edge: missing metadata→defaults, empty file→header
+- [x] `leafs/core.py` -- implement: Lesson + LessonStore + markdown parse/generate -- persistence layer
 - commit: `feat: add lesson store`
 
 Phase 3 — Tracking System:
