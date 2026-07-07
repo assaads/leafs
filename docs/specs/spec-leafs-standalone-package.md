@@ -64,6 +64,14 @@ assumptions:
   - '[phase-5-review] export_json/export_prometheus wrap only path.write_text in try/except OSError → re-raise OSError(f"Failed to write metrics to {output_path}") from e (per spec line 578); mkdir stays outside the wrap so parent-dir failures surface their native error unchanged'
   - '[phase-5-review] added two OSError-context tests (one per exporter) mocking pathlib.Path.write_text to raise — verifies output_path appears in the re-raised message; mkdir runs first against a writable tmpdir so the write_text wrap is the exercised path'
   - '[phase-5-review] STALE × applied_count independence pinned: a status=STALE lesson with applied_count>0 increments BOTH stale_lessons (status axis) AND total_applications/total_time_saved_minutes (usage axis) — code was correct, behavior now pinned by test'
+  - '[phase-6] apply() gives time_saved/context defaults (0/"") so acceptance test leafs.apply("Test", success=True) works — spec apply signature is (title, success, time_saved, context) with no defaults'
+  - '[phase-6] review() default path = {store_path}/review-reports/review-{YYYYMMDD}.md (date = today via datetime.date.today().strftime("%Y%m%d")); reviewer.generate_review_report owns parent-dir creation via os.makedirs(exist_ok=True)'
+  - '[phase-6] export_metrics default output_path = {store_path}/metrics/leafs.{json|prom}; config-driven default paths deferred to Phase 7; unknown format raises ValueError naming the bad value'
+  - '[phase-6] __init__.py expanded (Phase 1 created it with __version__; Phase 6 adds re-exports) — additive edit, not bad_spec; re-exports leaFS, Lesson, LessonStore, LessonMetadata, Confidence, Status, LessonType + __all__'
+  - '[phase-6] learn() sets created_at=today (YYYY-MM-DD) default if not provided and derived_from=None default; other kwargs forwarded to LessonStore.add_lesson → LessonMetadata.from_dict'
+  - '[phase-6] path resolution precedence: explicit arg > LEAFS_STORE_PATH/LEAFS_LOG_PATH env var > ./leafs-data / ./leafs-logs default; lazy import of leaFS inside test helper so ImportError stays scoped to facade tests (existing TestMetricsCollector unaffected at RED)'
+  - '[phase-6] commit line has no checkbox (consistent with prior phases); Phase 6 task checkboxes (test, integration.py+__init__) flipped to [x]; NO git commit made (subagent forbidden from committing) — deferred to parent/orchestrator'
+  - '[phase-6-review] test-only coverage additions (no production changes): re-exports gate test asserts all 6 re-exported names are non-None + __version__=="0.1.0"; arg>env>default test sets LEAFS_STORE_PATH/LEAFS_LOG_PATH env then constructs leaFS(arg_store,arg_log) and asserts LESSONS.md lands under arg_store not env_store (assertFalse on env_store/LESSONS.md) — env vars restored by existing TestLeaFSFacade.tearDown snapshot, no leakage'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -159,8 +167,8 @@ Phase 5 — Metrics System:
 - commit: `feat: add metrics system`
 
 Phase 6 — Integration Layer:
-- [ ] `tests/test_integration.py` -- test: leaFS facade learn/apply/search/get_lesson/get_all/review/get_metrics/export_metrics; `from leafs import leaFS` works; env var LEAFS_STORE_PATH/LEAFS_LOG_PATH overrides; persistence across instances
-- [ ] `leafs/integration.py` + `leafs/__init__.py` -- implement: facade + public API exports -- single entry point
+- [x] `tests/test_integration.py` -- test: leaFS facade learn/apply/search/get_lesson/get_all/review/get_metrics/export_metrics; `from leafs import leaFS` works; env var LEAFS_STORE_PATH/LEAFS_LOG_PATH overrides; persistence across instances
+- [x] `leafs/integration.py` + `leafs/__init__.py` -- implement: facade + public API exports -- single entry point
 - commit: `feat: add integration layer`
 
 Phase 7 — Configuration:

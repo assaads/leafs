@@ -1,0 +1,150 @@
+"""leaFS facade -- single entry point wiring the core subsystems together.
+
+Phase 6 of the standalone package. ``leaFS`` composes a :class:`LessonStore`,
+:class:`LessonTracker`, :class:`LessonReviewer`, and :class:`MetricsCollector`
+and exposes a small, ergonomic API so callers can learn / apply / search /
+review / measure lessons through one object instead of four. ``from leafs
+import leaFS`` is the supported public entry point.
+
+Design notes (see spec frontmatter ``assumptions``):
+- Default store/log paths are ``./leafs-data`` and ``./leafs-logs``; env vars
+  ``LEAFS_STORE_PATH`` / ``LEAFS_LOG_PATH`` override them; an explicit
+  argument wins over both. (Config-driven defaults are deferred to Phase 7.)
+- ``learn`` injects a ``created_at = today`` default and a ``derived_from =
+  None`` default when the caller omits them, so the common case
+  ``learn(title, content)`` produces a well-formed lesson.
+- ``apply`` gives ``time_saved`` / ``context`` sensible defaults so the
+  acceptance-test call ``apply("Test", success=True)`` works.
+- ``review`` and ``export_metrics`` compute default output paths under the
+  store path (config-driven default paths deferred to Phase 7) and delegate
+  to the subsystem that owns the write -- dir creation is the subsystem's
+  responsibility.
+"""
+
+from __future__ import annotations
+
+import datetime
+import os
+from typing import Optional
+
+from leafs.core import Lesson, LessonStore
+from leafs.metrics import MetricsCollector
+from leafs.reviewer import LessonReviewer
+from leafs.tracker import LessonTracker
+
+__all__ = ["leaFS"]
+
+_DEFAULT_STORE_PATH = "./leafs-data"
+_DEFAULT_LOG_PATH = "./leafs-logs"
+
+
+class leaFS:
+    """Facade composing store + tracker + reviewer + metrics.
+
+    Construct with explicit paths::
+
+        fs = leaFS("/path/to/store", "/path/to/logs")
+
+    or rely on the defaults / env overrides::
+
+        fs = leaFS()  # LEAFS_STORE_PATH / LEAFS_LOG_PATH, else ./leafs-data
+    """
+
+    def __init__(
+        self,
+        store_path: Optional[str] = None,
+        log_path: Optional[str] = None,
+    ) -> None:
+        self.store_path: str = (
+            store_path
+            or os.environ.get("LEAFS_STORE_PATH")
+            or _DEFAULT_STORE_PATH
+        )
+        self.log_path: str = (
+            log_path
+            or os.environ.get("LEAFS_LOG_PATH")
+            or _DEFAULT_LOG_PATH
+        )
+
+        self.store: LessonStore = LessonStore(self.store_path)
+        self.tracker: LessonTracker = LessonTracker(self.store, self.log_path)
+        self.reviewer: LessonReviewer = LessonReviewer(self.store)
+        self.metrics: MetricsCollector = MetricsCollector(self.store)
+
+    # ------------------------------------------------------------------
+    # learn / apply / search / get
+    # ------------------------------------------------------------------
+    def learn(self, title: str, content: str, **metadata) -> Lesson:
+        """Create, persist, and return a new lesson.
+
+        ``created_at`` defaults to today (``YYYY-MM-DD``) and ``derived_from``
+        defaults to ``None`` when not supplied by the caller. All other
+        ``metadata`` kwargs are forwarded to ``LessonStore.add_lesson``.
+        """
+        if "created_at" not in metadata:
+            metadata["created_at"] = datetime.date.today().isoformat()
+        if "derived_from" not in metadata:
+            metadata["derived_from"] = None
+        return self.store.add_lesson(title, content, **metadata)
+
+    def apply(
+        self,
+        lesson_title: str,
+        success: bool,
+        time_saved: int = 0,
+        context: str = "",
+    ) -> bool:
+        """Record one application of a lesson. Returns False if not found."""
+        return self.tracker.apply_lesson(lesson_title, success, time_saved, context)
+
+    def search(self, query: str) -> list[Lesson]:
+        """Return lessons whose title/content match ``query``."""
+        return self.store.search_lessons(query)
+
+    def get_lesson(self, title: str) -> Optional[Lesson]:
+        """Return the lesson with ``title``, or ``None`` if absent."""
+        return self.store.get_lesson(title)
+
+    def get_all_lessons(self) -> list[Lesson]:
+        """Return every lesson in the store."""
+        return self.store.get_all_lessons()
+
+    # ------------------------------------------------------------------
+    # review / metrics
+    # ------------------------------------------------------------------
+    def review(self, output_path: Optional[str] = None) -> str:
+        """Generate a markdown review report and return its path.
+
+        Defaults to ``{store_path}/review-reports/review-YYYYMMDD.md``.
+        """
+        if output_path is None:
+            today = datetime.date.today().strftime("%Y%m%d")
+            output_path = f"{self.store_path}/review-reports/review-{today}.md"
+        return self.reviewer.generate_review_report(output_path)
+
+    def get_metrics(self) -> dict:
+        """Return the full metrics snapshot dict."""
+        return self.metrics.collect_metrics()
+
+    def export_metrics(
+        self, format: str, output_path: Optional[str] = None
+    ) -> str:
+        """Export metrics in ``format`` (``json`` or ``prometheus``).
+
+        When ``output_path`` is ``None`` the default is
+        ``{store_path}/metrics/leafs.{json|prom}``. Raises ``ValueError`` on
+        an unknown format. Returns the path written.
+        """
+        if format == "json":
+            ext = "json"
+        elif format == "prometheus":
+            ext = "prom"
+        else:
+            raise ValueError(
+                f"Unknown metrics format {format!r}; expected 'json' or 'prometheus'"
+            )
+        if output_path is None:
+            output_path = f"{self.store_path}/metrics/leafs.{ext}"
+        if format == "json":
+            return self.metrics.export_json(output_path)
+        return self.metrics.export_prometheus(output_path)

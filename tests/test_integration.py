@@ -358,5 +358,230 @@ class TestMetricsCollector(_MetricsTestBase):
         self.assertIn(out, str(ctx.exception))
 
 
+# ---------------------------------------------------------------------------
+# Phase 6 -- Integration Layer (leaFS facade)
+# ---------------------------------------------------------------------------
+
+
+class TestLeaFSFacade(unittest.TestCase):
+    """leaFS facade: learn/apply/search/get/review/metrics/export + env vars.
+
+    Tempdir-isolated so the default ``./leafs-data`` / ``./leafs-logs`` are
+    never polluted. Lazy ``from leafs.integration import leaFS`` inside the
+    helper so collection errors point at the facade, not module import.
+    """
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp(prefix="leafs-facade-test-")
+        self.store_path = os.path.join(self.tmpdir, "store")
+        self.log_path = os.path.join(self.tmpdir, "logs")
+        os.makedirs(self.store_path, exist_ok=True)
+        os.makedirs(self.log_path, exist_ok=True)
+        # Snapshot any env overrides so we can restore them (defensive).
+        self._saved_env = {
+            k: os.environ.get(k) for k in ("LEAFS_STORE_PATH", "LEAFS_LOG_PATH")
+        }
+        os.environ.pop("LEAFS_STORE_PATH", None)
+        os.environ.pop("LEAFS_LOG_PATH", None)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _facade(self, store_path=None, log_path=None):
+        from leafs.integration import leaFS
+
+        return leaFS(
+            store_path if store_path is not None else self.store_path,
+            log_path if log_path is not None else self.log_path,
+        )
+
+    # =====================================================================
+    # import gate -- SUCCESS CRITERION #2 (public API re-export)
+    # =====================================================================
+    def test_from_leafs_import_leaFS_works(self):
+        from leafs import leaFS
+
+        self.assertTrue(callable(leaFS))
+
+    def test_public_re_exports_are_importable_from_leafs(self):
+        # The package __init__.py re-exports a public surface beyond leaFS;
+        # a broken re-export would otherwise ship silently.
+        from leafs import (
+            Confidence,
+            Lesson,
+            LessonMetadata,
+            LessonStore,
+            LessonType,
+            Status,
+            __version__,
+        )
+
+        for name in (
+            Lesson,
+            LessonStore,
+            LessonMetadata,
+            Confidence,
+            Status,
+            LessonType,
+        ):
+            self.assertIsNotNone(name)
+        self.assertEqual(__version__, "0.1.0")
+
+    # =====================================================================
+    # full workflow -- mirrors spec acceptance tests
+    # =====================================================================
+    def test_learn_returns_lesson_with_title(self):
+        fs = self._facade()
+        lesson = fs.learn("Test", "Content")
+        self.assertEqual(lesson.title, "Test")
+
+    def test_search_finds_learned_lesson(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        results = fs.search("Test")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0].title, "Test")
+
+    def test_apply_returns_true_on_success(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        ok = fs.apply("Test", success=True, time_saved=5)
+        self.assertTrue(ok)
+
+    def test_review_default_path_creates_file_on_disk(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        path = fs.review()
+        self.assertTrue(os.path.isfile(path))
+
+    def test_get_metrics_after_learn_and_apply(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        fs.apply("Test", success=True, time_saved=5)
+        m = fs.get_metrics()
+        self.assertEqual(m["total_lessons"], 1)
+        self.assertEqual(m["total_applications"], 1)
+
+    # =====================================================================
+    # persistence across instances (same store path)
+    # =====================================================================
+    def test_persistence_new_instance_sees_lessons(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        fs2 = self._facade()  # same store/log paths
+        self.assertEqual(len(fs2.get_all_lessons()), 1)
+
+    # =====================================================================
+    # metadata after apply
+    # =====================================================================
+    def test_metadata_applied_count_and_success_rate_after_apply(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        fs.apply("Test", success=True, time_saved=5)
+        lesson = fs.get_lesson("Test")
+        self.assertIsNotNone(lesson)
+        self.assertEqual(lesson.metadata.applied_count, 1)
+        self.assertEqual(lesson.metadata.success_rate, 100.0)
+
+    # =====================================================================
+    # env var override -- LEAFS_STORE_PATH / LEAFS_LOG_PATH
+    # =====================================================================
+    def test_env_vars_override_default_paths(self):
+        env_store = os.path.join(self.tmpdir, "env-store")
+        env_log = os.path.join(self.tmpdir, "env-logs")
+        from leafs.integration import leaFS
+
+        os.environ["LEAFS_STORE_PATH"] = env_store
+        os.environ["LEAFS_LOG_PATH"] = env_log
+        fs = leaFS()  # no args -> resolves env paths
+        fs.learn("EnvTest", "Content")
+
+        # persisted to the env store path, not the default ./leafs-data
+        self.assertTrue(os.path.isdir(env_store))
+        # a fresh instance reading the same env store sees the lesson
+        fs2 = leaFS()
+        titles = [lesson.title for lesson in fs2.get_all_lessons()]
+        self.assertIn("EnvTest", titles)
+
+    def test_arg_paths_beat_env_vars(self):
+        # Precedence: explicit store_path/log_path args win over
+        # LEAFS_STORE_PATH / LEAFS_LOG_PATH (arg > env > default). The
+        # implementation uses ``store_path or os.environ.get(...) or default``.
+        from pathlib import Path
+        from leafs.integration import leaFS
+
+        env_store = os.path.join(self.tmpdir, "env-store")
+        env_log = os.path.join(self.tmpdir, "env-logs")
+        arg_store = os.path.join(self.tmpdir, "arg-store")
+        arg_log = os.path.join(self.tmpdir, "arg-logs")
+
+        os.environ["LEAFS_STORE_PATH"] = env_store
+        os.environ["LEAFS_LOG_PATH"] = env_log
+
+        fs = leaFS(arg_store, arg_log)  # args win over env
+        fs.learn("ArgWins", "content")
+
+        # persisted under arg_store, NOT under env_store
+        self.assertTrue((Path(arg_store) / "LESSONS.md").exists())
+        self.assertFalse((Path(env_store) / "LESSONS.md").exists())
+
+        # fresh facade over the arg paths sees the lesson
+        fs2 = leaFS(arg_store, arg_log)
+        lesson = fs2.get_lesson("ArgWins")
+        self.assertIsNotNone(lesson)
+        self.assertEqual(lesson.title, "ArgWins")
+
+    # =====================================================================
+    # export_metrics -- json / prometheus / unknown
+    # =====================================================================
+    def test_export_metrics_json_writes_file_and_returns_path(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        path = fs.export_metrics("json")
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(path.endswith(".json"))
+
+    def test_export_metrics_prometheus_writes_file_and_returns_path(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        path = fs.export_metrics("prometheus")
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(path.endswith(".prom"))
+
+    def test_export_metrics_unknown_format_raises_valueerror(self):
+        fs = self._facade()
+        with self.assertRaises(ValueError):
+            fs.export_metrics("xml")
+
+    # =====================================================================
+    # apply non-existent lesson -- False, no crash
+    # =====================================================================
+    def test_apply_nonexistent_lesson_returns_false(self):
+        fs = self._facade()
+        ok = fs.apply("DoesNotExist", success=True)
+        self.assertFalse(ok)
+
+    # =====================================================================
+    # review() default path naming -- review-reports/review-YYYYMMDD.md
+    # =====================================================================
+    def test_review_default_path_uses_review_reports_dir_and_date(self):
+        fs = self._facade()
+        fs.learn("Test", "Content")
+        path = fs.review()
+        expected_dir = os.path.join(self.store_path, "review-reports")
+        today = datetime.date.today().strftime("%Y%m%d")
+        expected_name = f"review-{today}.md"
+        self.assertTrue(
+            os.path.normpath(path).startswith(os.path.normpath(expected_dir)),
+            f"path {path!r} not under {expected_dir!r}",
+        )
+        self.assertIn(expected_name, path)
+
+
 if __name__ == "__main__":
     unittest.main()
