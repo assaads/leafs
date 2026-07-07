@@ -56,6 +56,14 @@ assumptions:
   - '[phase-4-review] find_duplicates length-bound pre-filter (ratio ≤ 2·min/(a+b); skip pairs whose bound < threshold) before SequenceMatcher — provably drops no true duplicate, targets spec perf line 566 (<5s/1000 lessons); downgraded review escalate→patch'
   - '[phase-4-review] find_duplicates perf test is opt-in (LEAFS_RUN_PERF_TESTS=1) — pure-Python difflib SequenceMatcher is intrinsically O(n²·len²); the length-bound pre-filter skips cross-length pairs but cannot skip same-length pairs; on stores with many genuine near-duplicates the <5s/1000 target is aspirational, not guaranteed; test documents the improvement without being a hard CI gate'
   - '[phase-4-review] generate_review_report now os.makedirs(dirname or ".", exist_ok=True) before writing + wraps open/write in try/except OSError with "Failed to write review report to {path}: {e}" context — spec error-handling line 578; behavior identical on success'
+  - '[phase-5] stale_lessons = count of status==STALE (status breakdown, parallel to active/deprecated) — NOT is_stale() time-based detection (that is the review engine job); metrics reports status distribution'
+  - '[phase-5] average_success_rate = mean of success_rate over lessons, 0.0 when store empty'
+  - '[phase-5] prometheus emits exactly the 7 spec metrics (all TYPE gauge, HELP-then-TYPE-then-value, blank line between families); last_updated value = int unix seconds via int(datetime.fromisoformat(...).timestamp()); deprecated/provisional/created_last_7_days/total_time_saved are JSON-only per spec'
+  - '[phase-5] export_json/export_prometheus do path.parent.mkdir(parents=True, exist_ok=True) + return output_path; last_updated in JSON is ISO 8601 string (datetime.now().isoformat()), in prometheus it is converted to a unix timestamp integer'
+  - '[phase-5] lessons_created_last_7_days window is inclusive of the 7-day boundary (0 <= age_days <= 7); None/unparseable created_at → not counted; created_at parsed via datetime.date.fromisoformat with (ValueError, TypeError) guarded'
+  - '[phase-5-review] export_json/export_prometheus wrap only path.write_text in try/except OSError → re-raise OSError(f"Failed to write metrics to {output_path}") from e (per spec line 578); mkdir stays outside the wrap so parent-dir failures surface their native error unchanged'
+  - '[phase-5-review] added two OSError-context tests (one per exporter) mocking pathlib.Path.write_text to raise — verifies output_path appears in the re-raised message; mkdir runs first against a writable tmpdir so the write_text wrap is the exercised path'
+  - '[phase-5-review] STALE × applied_count independence pinned: a status=STALE lesson with applied_count>0 increments BOTH stale_lessons (status axis) AND total_applications/total_time_saved_minutes (usage axis) — code was correct, behavior now pinned by test'
 review_mode: 'fallback-agent'
 research_mode: 'tavily'
 research_notes:
@@ -146,8 +154,8 @@ Phase 4 — Review Engine:
 - commit: `feat: add review engine`
 
 Phase 5 — Metrics System:
-- [ ] `tests/test_integration.py` (metrics subset) -- test: collect_metrics returns all 9 keys; export_json writes valid JSON; export_prometheus writes HELP/TYPE/gauge/value lines (grounded format)
-- [ ] `leafs/metrics.py` -- implement: MetricsCollector + 2 exporters -- observability
+- [x] `tests/test_integration.py` (metrics subset) -- test: collect_metrics returns all 9 keys; export_json writes valid JSON; export_prometheus writes HELP/TYPE/gauge/value lines (grounded format)
+- [x] `leafs/metrics.py` -- implement: MetricsCollector + 2 exporters -- observability
 - commit: `feat: add metrics system`
 
 Phase 6 — Integration Layer:
