@@ -1,45 +1,37 @@
 # Deferred Work — leafs deferred-work run (2026-07-30)
 
-Open items surfaced by the consolidated adversarial self-review of the
-`feat/deferred-work-resolved` branch (T1–T5). **The T4 escalation is RESOLVED
-(option 1 applied).** Remaining items are accepted limitations.
+Adversarial self-review findings for the `feat/deferred-work-resolved` branch
+(T1–T5). **All items resolved** — the T4 escalation via char-shingles on
+`feat/deferred-work-resolved`, and the six follow-ups on
+`fix/leafs-deferred-review-items`.
 
-## ✅ Resolved — T4 LSH false-negatives (user chose option 1, commit `ed8b5cc`)
+## ✅ Resolved — T4 LSH false-negatives (`feat/deferred-work-resolved`, `ed8b5cc`)
+Character n-gram shingles (k=5) so the LSH Jaccard tracks the char-level difflib
+ratio; digest-once hashing (14.2s→2.35s/1000); regression test (fails 6/6 on the
+old word-shingle impl). Includes patches #7 (coefficient cache + digest-once)
+and #12 (module-level LSH import).
 
-Switched `_shingles` to **character** n-grams (k=5) so the LSH Jaccard tracks
-the char-level `difflib` ratio. The word-substitution pair (ratio 0.84,
-word-Jaccard 0.25 → ~5% recall) now has char-Jaccard 0.51 and is found
-reliably. A regression test proves it (fails 6/6 on the old word-shingle impl,
-passes 6/6 on char-shingles). Perf held: digest each shingle ONCE and reuse
-across all `num_perm` functions (was 128× redundant sha256) → 14.2s→2.35s for
-1000 lessons. Includes held patches #7 (coefficient cache + digest-once) and
-#12 (module-level LSH import).
+## ✅ Resolved — six follow-up review items (`fix/leafs-deferred-review-items`)
 
-## Deferred (accepted limitations; revisit later)
+- **#3** `apply_many` defers JSONL audit entries until AFTER the store flush
+  succeeds (new `_log` flag on `apply_lesson`); a failed flush leaves no
+  over-stated audit trail. Test: `test_apply_many_no_audit_when_store_flush_fails`. (`9a61157`)
+- **#4** Cross-process `flock` now tested: a child PROCESS holds LOCK_EX and the
+  parent's `LOCK_EX|LOCK_NB` fails with `BlockingIOError`. Test:
+  `test_flock_serializes_across_processes`. (`f37e77d`)
+- **#6** Perf is now asserted in normal CI: a non-gated `TestFindDuplicatesPerfSmoke`
+  (150 distinct lessons, <2s) runs every CI run; plus a gated denser-fixture test
+  (~11k candidate pairs, <5s) that stresses the exact-ratio confirmation step. (`e8aaebd`)
+- **#8** `transaction()` deep-snaphots `self._lessons` on entry and restores it
+  (skipping the flush) if the block raises — a failed batch leaves memory + disk
+  exactly as before. Tests: rollback-on-exception + in-place-mutation rollback. (`a5de9cf`)
+- **#10** `candidate_pairs` partitions `[0, num_perm)` into bands via boundaries
+  (every component banded); no trailing drop when num_perm isn't divisible by
+  bands. Default 128/32 unchanged. (`b96db26`)
+- **#11** Lockfile opened append (`"a"`) not truncate (`"w"`) — preserves any
+  diagnostics; harmless for flock. (`a5de9cf`)
 
-- **#3** `apply_many` writes JSONL audit entries *before* the batched
-  `LESSONS.md` flush — reverses tracker.py's "metadata-first, audit-after"
-  ordering. Only matters if `_flush_to_disk` fails mid-batch (rare); the audit
-  log can briefly over-state the store. Fix = buffer audit entries until after
-  the flush (non-trivial).
-- **#4** The `fcntl.flock` cross-process serialization is **untested**: the
-  concurrency test uses threads in one process, and `flock` is per-process, so
-  it exercises zero serialization (passes on `os.replace` atomicity alone).
-  Atomicity IS covered; true cross-process locking needs a subprocess test.
-- **#6** Perf test is gated (`LEAFS_RUN_PERF_TESTS`), so `<5s/1000` is not
-  asserted in normal CI. The fixture uses distinct per-lesson content (sparse
-  candidates) — realistic for a mostly-distinct lesson store; a corpus with
-  heavy structural similarity would generate more candidates.
-- **#8** `transaction()` has no rollback on mid-batch exception: a failing op
-  mid-`apply_many` still flushes the partial state of prior ops. Plan did not
-  specify rollback.
-- **#10** `candidate_pairs` uses `rows = num_perm // bands`; if they don't
-  divide evenly, trailing signature components are dropped from all bands
-  (latent — defaults 128/32 divide evenly).
-- **#11** Lockfile opened mode `"w"` (truncate) — unconventional but harmless
-  for `flock` (lock is on the open file description, not contents).
-
-## Applied during review
-- **#9** `collect_metrics` docstring "9-key" → 10-key (commit `ac2b98c`).
+## Earlier applied during the T1–T5 review
+- **#9** `collect_metrics` docstring 9→10 keys (`ac2b98c`).
 - **#1/#2/#5/#7/#12** char-shingle proxy + digest-once perf + module import +
-  regression test (commit `ed8b5cc`).
+  regression test (`ed8b5cc`).
