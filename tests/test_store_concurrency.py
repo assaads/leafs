@@ -1,12 +1,32 @@
 """Tests for atomic writes + flock serialization (deferred-work #3)."""
 
+import multiprocessing
 import os
 import tempfile
 import shutil
 import threading
 import unittest
 
+try:
+    import fcntl as _fcntl
+except ImportError:  # non-POSIX
+    _fcntl = None
+
 from leafs.core import LessonStore
+
+
+def _hold_lock_ex(lockfile_path, acquired, release):
+    """Child-process target: acquire LOCK_EX, signal, hold until released."""
+    import fcntl as _f
+
+    fh = open(lockfile_path, "a")
+    _f.flock(fh, _f.LOCK_EX)
+    try:
+        acquired.set()
+        release.wait(10)
+    finally:
+        _f.flock(fh, _f.LOCK_UN)
+        fh.close()
 
 
 class TestAtomicWrite(unittest.TestCase):
@@ -66,6 +86,34 @@ class TestAtomicWrite(unittest.TestCase):
         reopened = LessonStore(self.tmpdir)  # _read_locked opens the lockfile
         reopened.add_lesson("X", "c")  # _flush_to_disk opens the lockfile
         self.assertIn("pid-marker-12345", lockfile.read_text())
+
+    @unittest.skipUnless(_fcntl is not None, "cross-process flock is POSIX-only")
+    def test_flock_serializes_across_processes(self) -> None:
+        # The threading test above cannot exercise flock (it is per-process).
+        # Spawn a child PROCESS that holds LOCK_EX; the parent's non-blocking
+        # LOCK_EX must then fail (BlockingIOError) -- proving a real
+        # cross-process lock, not just in-process atomicity. (#4)
+        lockfile = self.store.store_path / ".leafs.lock"
+        ctx = multiprocessing.get_context("fork")
+        acquired = ctx.Event()
+        release = ctx.Event()
+        child = ctx.Process(
+            target=_hold_lock_ex, args=(str(lockfile), acquired, release)
+        )
+        child.start()
+        try:
+            self.assertTrue(
+                acquired.wait(5),
+                "child process did not acquire the lock in time",
+            )
+            # Child holds LOCK_EX cross-process -> parent's LOCK_EX|LOCK_NB fails.
+            with open(lockfile, "a") as fh:
+                with self.assertRaises(BlockingIOError):
+                    _fcntl.flock(fh, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+        finally:
+            release.set()
+            child.join(5)
+            self.assertFalse(child.is_alive(), "child process did not exit")
 
 
 if __name__ == "__main__":
