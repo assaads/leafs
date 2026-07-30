@@ -31,7 +31,7 @@ __all__ = ["MetricsCollector"]
 _PROMETHEUS_METRICS: tuple[tuple[str, str], ...] = (
     ("leafs_total_lessons", "Total number of lessons in the store"),
     ("leafs_active_lessons", "Number of active lessons"),
-    ("leafs_stale_lessons", "Number of stale lessons"),
+    ("leafs_status_stale_lessons", "Number of lessons whose status is STALE"),
     ("leafs_total_applications", "Total lesson applications recorded"),
     ("leafs_time_saved_minutes", "Total time saved in minutes"),
     ("leafs_avg_success_rate", "Average success rate across lessons"),
@@ -45,9 +45,11 @@ _RECENT_WINDOW_DAYS = 7
 class MetricsCollector:
     """Aggregate lesson-store state into metrics + exporters.
 
-    ``stale_lessons`` counts lessons whose ``status == Status.STALE`` -- a
-    status-distribution view, parallel to ``active``/``deprecated``. It is NOT
-    the time-based ``is_stale()`` detection (that is the review engine's job).
+    ``status_stale_lessons`` (JSON; prometheus ``leafs_status_stale_lessons``)
+    counts lessons whose ``status == Status.STALE`` -- a status-distribution
+    view, parallel to ``active``/``deprecated``. It is NOT the time-based
+    ``is_stale()`` detection (that is the review engine's job). The JSON key
+    ``stale_lessons`` is a deprecated alias.
     """
 
     def __init__(self, lesson_store: LessonStore) -> None:
@@ -59,7 +61,8 @@ class MetricsCollector:
     def collect_metrics(self) -> dict[str, Any]:
         """Return a 9-key metrics snapshot of the store.
 
-        Keys: ``total_lessons``, ``active_lessons``, ``stale_lessons``,
+        Keys: ``total_lessons``, ``active_lessons``, ``status_stale_lessons``
+        (alias ``stale_lessons``),
         ``deprecated_lessons``, ``total_applications``,
         ``total_time_saved_minutes``, ``average_success_rate``,
         ``lessons_created_last_7_days``, ``last_updated`` (ISO 8601 string).
@@ -80,6 +83,9 @@ class MetricsCollector:
         return {
             "total_lessons": len(lessons),
             "active_lessons": _count_status(lessons, Status.ACTIVE),
+            "status_stale_lessons": _count_status(lessons, Status.STALE),
+            # Deprecated alias kept for one release so JSON consumers don't
+            # break; same value as status_stale_lessons. See deferred-work #1.
             "stale_lessons": _count_status(lessons, Status.STALE),
             "deprecated_lessons": _count_status(lessons, Status.DEPRECATED),
             "total_applications": total_applications,
@@ -122,7 +128,7 @@ class MetricsCollector:
         value_by_metric = {
             "leafs_total_lessons": metrics["total_lessons"],
             "leafs_active_lessons": metrics["active_lessons"],
-            "leafs_stale_lessons": metrics["stale_lessons"],
+            "leafs_status_stale_lessons": metrics["status_stale_lessons"],
             "leafs_total_applications": metrics["total_applications"],
             "leafs_time_saved_minutes": metrics["total_time_saved_minutes"],
             "leafs_avg_success_rate": metrics["average_success_rate"],

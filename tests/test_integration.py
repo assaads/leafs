@@ -68,12 +68,13 @@ class TestMetricsCollector(_MetricsTestBase):
         self.assertEqual(metrics["average_success_rate"], 0.0)
         self.assertEqual(metrics["lessons_created_last_7_days"], 0)
 
-    def test_collect_metrics_returns_exactly_nine_keys(self):
+    def test_collect_metrics_returns_canonical_keys_plus_alias(self):
         metrics = self._collector().collect_metrics()
         expected = {
             "total_lessons",
             "active_lessons",
-            "stale_lessons",
+            "status_stale_lessons",  # canonical (deferred-work #1)
+            "stale_lessons",  # deprecated alias, same value
             "deprecated_lessons",
             "total_applications",
             "total_time_saved_minutes",
@@ -203,7 +204,8 @@ class TestMetricsCollector(_MetricsTestBase):
         self.assertEqual(set(data.keys()), {
             "total_lessons",
             "active_lessons",
-            "stale_lessons",
+            "status_stale_lessons",  # canonical (deferred-work #1)
+            "stale_lessons",  # deprecated alias
             "deprecated_lessons",
             "total_applications",
             "total_time_saved_minutes",
@@ -244,7 +246,7 @@ class TestMetricsCollector(_MetricsTestBase):
     _PROM_METRICS = [
         ("leafs_total_lessons", "Total number of lessons in the store"),
         ("leafs_active_lessons", "Number of active lessons"),
-        ("leafs_stale_lessons", "Number of stale lessons"),
+        ("leafs_status_stale_lessons", "Number of lessons whose status is STALE"),
         ("leafs_total_applications", "Total lesson applications recorded"),
         ("leafs_time_saved_minutes", "Total time saved in minutes"),
         ("leafs_avg_success_rate", "Average success rate across lessons"),
@@ -319,7 +321,7 @@ class TestMetricsCollector(_MetricsTestBase):
         lines = text.split("\n")
         active_line = next(ln for ln in lines if ln.startswith("leafs_active_lessons "))
         self.assertEqual(active_line.split()[1], "1")
-        stale_line = next(ln for ln in lines if ln.startswith("leafs_stale_lessons "))
+        stale_line = next(ln for ln in lines if ln.startswith("leafs_status_stale_lessons "))
         self.assertEqual(stale_line.split()[1], "1")
 
     def test_export_prometheus_creates_missing_parent_directories(self):
