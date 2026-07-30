@@ -110,6 +110,43 @@ class TestApplyMany(unittest.TestCase):
             fs.apply_many([("L1", True, 5, ""), ("L2", False, 0, "x")])
         self.assertEqual(flush.call_count, 1)
 
+    def _fs(self):
+        from leafs.integration import leaFS
+        from leafs.tracker import LessonTracker
+
+        log_path = f"{self.tmpdir}/logs"
+        fs = leaFS.__new__(leaFS)
+        fs.store = self.store
+        fs.log_path = log_path
+        fs.tracker = LessonTracker(self.store, log_path)
+        return fs
+
+    def test_apply_many_no_audit_when_store_flush_fails(self) -> None:
+        # The JSONL audit trail must NOT be written when the authoritative
+        # store flush fails (metadata-first, audit-after invariant; #3).
+        fs = self._fs()
+        with patch.object(
+            self.store, "_flush_to_disk", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(OSError):
+                fs.apply_many([("L1", True, 5, ""), ("L2", False, 0, "x")])
+        log_file = fs.tracker.log.log_file
+        written = log_file.read_text() if log_file.exists() else ""
+        self.assertFalse(
+            written.strip(),
+            f"audit log must be empty on flush failure, got: {written!r}",
+        )
+
+    def test_apply_many_writes_audit_after_successful_flush(self) -> None:
+        # Happy path: audits ARE written, once each, after the flush succeeds.
+        fs = self._fs()
+        results = fs.apply_many([("L1", True, 5, ""), ("L2", False, 0, "x")])
+        self.assertEqual(results, [True, True])
+        log_file = fs.tracker.log.log_file
+        self.assertTrue(log_file.exists())
+        text = log_file.read_text()
+        self.assertEqual(len([ln for ln in text.splitlines() if ln.strip()]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

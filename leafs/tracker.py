@@ -168,7 +168,12 @@ class LessonTracker:
         )
 
     def apply_lesson(
-        self, lesson_title: str, success: bool, time_saved: int, context: str
+        self,
+        lesson_title: str,
+        success: bool,
+        time_saved: int,
+        context: str,
+        _log: bool = True,
     ) -> bool:
         """Apply one lesson: update + persist metadata, then log it.
 
@@ -217,7 +222,10 @@ class LessonTracker:
 
         # (4) NOW log the application (secondary audit trail). Written only
         # after the store is durably updated, so the log never over-states.
-        self.log.log_application(lesson_title, success, time_saved, context)
+        # _log=False lets apply_many batch the store write and defer audit
+        # entries until after the flush (preserves the invariant in a txn; #3).
+        if _log:
+            self.log.log_application(lesson_title, success, time_saved, context)
         return True
 
     def get_lesson_statistics(self, lesson_title: str) -> Optional[dict]:

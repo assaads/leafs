@@ -128,18 +128,29 @@ class leaFS:
 
         Each item is ``(lesson_title, success, time_saved, context)``. Returns
         the per-item success list (False where the title was not found). The
-        JSONL audit log still gets one append per apply (it is append-only and
-        cheap); only the authoritative store write is batched. See
-        deferred-work #2.
+        authoritative store write is batched into one flush; the JSONL audit
+        entries are deferred until AFTER that flush succeeds, so a failed flush
+        leaves no over-stated audit trail (metadata-first, audit-after; #3).
+        See deferred-work #2.
         """
         results: list[bool] = []
+        pending_audit: list[tuple[str, bool, int, str]] = []
         with self.store.transaction():
             for lesson_title, success, time_saved, context in applications:
-                results.append(
-                    self.tracker.apply_lesson(
-                        lesson_title, success, time_saved, context
-                    )
+                applied = self.tracker.apply_lesson(
+                    lesson_title, success, time_saved, context, _log=False
                 )
+                results.append(applied)
+                if applied:
+                    pending_audit.append(
+                        (lesson_title, success, time_saved, context)
+                    )
+        # The transaction above flushed LESSONS.md durably; only NOW write the
+        # audit entries. If the flush raised, this loop is never reached.
+        for lesson_title, success, time_saved, context in pending_audit:
+            self.tracker.log.log_application(
+                lesson_title, success, time_saved, context
+            )
         return results
 
     def search(self, query: str) -> list[Lesson]:
