@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -242,6 +244,9 @@ class LessonStore:
         self.lessons_file: Path = self.store_path / _LESSONS_FILENAME
         self.store_path.mkdir(parents=True, exist_ok=True)
         self._lessons: dict[str, Lesson] = {}
+        # >0 means we are inside one or more transaction() blocks; _save_lessons
+        # is deferred until the outermost exits. See deferred-work #2.
+        self._batch_depth: int = 0
         self._load_lessons()
 
     # ---- persistence ---------------------------------------------------
@@ -274,7 +279,17 @@ class LessonStore:
             self._lessons[lesson.title] = lesson
 
     def _save_lessons(self) -> None:
-        """Write all lessons to LESSONS.md with a fresh ``_Last updated`` header."""
+        """Persist lessons, unless a transaction() is deferring writes."""
+        if self._batch_depth > 0:
+            return
+        self._flush_to_disk()
+
+    def _flush_to_disk(self) -> None:
+        """Write all lessons to LESSONS.md with a fresh ``_Last updated`` header.
+
+        Atomic: write to a sibling ``.tmp`` then ``os.replace`` so a reader
+        never observes a partial file. (Concurrency hardening in T3.)
+        """
         timestamp = datetime.datetime.now().isoformat()
         header = f"_Last updated: {timestamp}_"
         parts = [lesson.to_markdown() for lesson in self._lessons.values()]
@@ -282,7 +297,26 @@ class LessonStore:
             text = header + "\n\n" + "\n\n---\n\n".join(parts) + "\n"
         else:
             text = header + "\n"
-        self.lessons_file.write_text(text)
+        tmp = self.lessons_file.with_name(self.lessons_file.name + ".tmp")
+        tmp.write_text(text)
+        os.replace(tmp, self.lessons_file)
+
+    @contextmanager
+    def transaction(self):
+        """Defer LESSONS.md writes until the outermost transaction exits.
+
+        Inside the block, mutating ops (add/update/delete) update the
+        in-memory dict immediately (so reads within the block see them) but
+        skip the file write; exactly one ``_flush_to_disk`` runs on outermost
+        exit. Nested calls only flush when depth returns to 0.
+        """
+        self._batch_depth += 1
+        try:
+            yield self
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                self._flush_to_disk()
 
     # ---- CRUD ----------------------------------------------------------
 

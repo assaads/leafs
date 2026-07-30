@@ -115,6 +115,27 @@ class leaFS:
         """Record one application of a lesson. Returns False if not found."""
         return self.tracker.apply_lesson(lesson_title, success, time_saved, context)
 
+    def apply_many(
+        self, applications: list[tuple[str, bool, int, str]]
+    ) -> list[bool]:
+        """Apply many lessons in one store transaction (one LESSONS.md write).
+
+        Each item is ``(lesson_title, success, time_saved, context)``. Returns
+        the per-item success list (False where the title was not found). The
+        JSONL audit log still gets one append per apply (it is append-only and
+        cheap); only the authoritative store write is batched. See
+        deferred-work #2.
+        """
+        results: list[bool] = []
+        with self.store.transaction():
+            for lesson_title, success, time_saved, context in applications:
+                results.append(
+                    self.tracker.apply_lesson(
+                        lesson_title, success, time_saved, context
+                    )
+                )
+        return results
+
     def search(self, query: str) -> list[Lesson]:
         """Return lessons whose title/content match ``query``."""
         return self.store.search_lessons(query)
