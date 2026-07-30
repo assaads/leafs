@@ -6,17 +6,19 @@ from leafs.lsh import minhash_signature, candidate_pairs, _shingles
 
 
 class TestShingles(unittest.TestCase):
-    def test_word_shingles_k3(self) -> None:
-        self.assertEqual(
-            _shingles("the quick brown fox", k=3),
-            {"the quick brown", "quick brown fox"},
-        )
+    def test_char_shingles_k3(self) -> None:
+        # Character (not word) shingles: "abcde" -> {"abc", "bcd", "cde"}.
+        self.assertEqual(_shingles("abcde", k=3), {"abc", "bcd", "cde"})
 
     def test_short_text_returns_single_shingle(self) -> None:
-        self.assertEqual(_shingles("a b", k=3), {"a b"})
+        # Text shorter than k collapses to the whole lowercased string.
+        self.assertEqual(_shingles("ab", k=3), {"ab"})
+
+    def test_empty_text(self) -> None:
+        self.assertEqual(_shingles("", k=3), {""})
 
     def test_lowercased(self) -> None:
-        self.assertEqual(_shingles("The THE"), _shingles("the the"))
+        self.assertEqual(_shingles("THE"), _shingles("the"))
 
 
 class TestMinHashSignature(unittest.TestCase):

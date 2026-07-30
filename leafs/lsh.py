@@ -7,10 +7,13 @@ only pairs that collide in some bucket as candidates. The caller confirms each
 candidate with the exact ratio, so confirmed results are byte-identical to the
 all-pairs scan; LSH only prunes the search space.
 
-Assumption [t4-probabilistic]: LSH can in theory miss a true duplicate whose
-shingle-Jaccard similarity falls below the banding threshold. Default bands/rows
-target Jaccard ~0.52 (well below the 0.7 default similarity), and the perf test
-asserts zero loss on the fixed bimodal fixture.
+Assumption [t4-probabilistic]: LSH is still a probabilistic prefilter in
+theory, but shingles are CHARACTER n-grams (k=5) so the Jaccard it bands on
+tracks the char-level ``difflib`` ratio that ``find_duplicates`` confirms. This
+closes the false-negative window that word shingles opened -- a single word
+swap barely dents char overlap but gutted word-Jaccard (review findings #1/#5).
+Default bands/rows target Jaccard ~0.52, comfortably below the 0.7 default
+similarity.
 """
 
 from __future__ import annotations
@@ -25,40 +28,58 @@ _MERSENNE_PRIME = (1 << 31) - 1
 _DEFAULT_NUM_PERM = 128
 _DEFAULT_BANDS = 32
 _LSH_SEED = 42
+# Character-shingle width. Characters (not words) so Jaccard tracks the
+# char-level difflib ratio find_duplicates confirms (review findings #1/#5).
+_SHINGLE_K = 5
 
 
-def _shingles(text: str, k: int = 3) -> set[str]:
-    """Return the set of k-word shingles of ``text`` (lowercased).
+def _shingles(text: str, k: int = _SHINGLE_K) -> set[str]:
+    """Return the set of k-CHARACTER shingles of ``text`` (lowercased).
 
-    Text shorter than ``k`` words collapses to a single joined shingle so
-    short lessons still get a stable, comparable signature. Empty text yields
-    ``{""}``.
+    Character shingles (not word shingles) so the Jaccard similarity the LSH
+    bands on tracks the char-level ``difflib`` ratio that ``find_duplicates``
+    confirms -- a word-substitution pair like "always check" vs "always verify"
+    has high difflib ratio and high char-shingle overlap, so LSH surfaces it as
+    a candidate (word shingles gave low overlap here and silently missed it).
+    Text shorter than ``k`` chars collapses to the whole lowercased string;
+    empty text yields ``{""}``.
     """
-    tokens = text.lower().split()
-    if len(tokens) < k:
-        return {" ".join(tokens)} if tokens else {""}
-    return {" ".join(tokens[i : i + k]) for i in range(len(tokens) - k + 1)}
+    s = text.lower()
+    if len(s) < k:
+        return {s} if s else {""}
+    return {s[i : i + k] for i in range(len(s) - k + 1)}
 
 
-def _make_hash_functions(num_perm: int, seed: int) -> list:
-    """Return ``num_perm`` universal hash functions h(s) = (a*x(s) + b) % p.
+def _make_coefficients(num_perm: int, seed: int) -> list[tuple[int, int]]:
+    """Return ``num_perm`` (a, b) coefficient pairs from a seeded PRNG.
 
-    Coefficients (a, b) come from a seeded PRNG so signatures are deterministic
-    across runs. x(s) is a stable 64-bit digest of the string.
+    Each pair defines h(s) = (a*x(s) + b) % p where x(s) is the shingle digest.
     """
     rng = random.Random(seed)
-    funcs = []
-    for _ in range(num_perm):
-        a = rng.randint(1, _MERSENNE_PRIME - 1)
-        b = rng.randint(0, _MERSENNE_PRIME - 1)
+    return [
+        (rng.randint(1, _MERSENNE_PRIME - 1), rng.randint(0, _MERSENNE_PRIME - 1))
+        for _ in range(num_perm)
+    ]
 
-        def _h(s: str, a: int = a, b: int = b) -> int:
-            digest = hashlib.sha256(s.encode("utf-8")).digest()[:8]
-            x = int.from_bytes(digest, "big")
-            return (a * x + b) % _MERSENNE_PRIME
 
-        funcs.append(_h)
-    return funcs
+# Coefficients are deterministic (fixed seed) -- build once, reuse across every
+# signature (review finding #7).
+_COEFFICIENTS_CACHE: dict[tuple[int, int], list[tuple[int, int]]] = {}
+
+
+def _get_coefficients(num_perm: int, seed: int) -> list[tuple[int, int]]:
+    """Memoized ``_make_coefficients`` (deterministic -> safe to cache)."""
+    key = (num_perm, seed)
+    coeffs = _COEFFICIENTS_CACHE.get(key)
+    if coeffs is None:
+        coeffs = _make_coefficients(num_perm, seed)
+        _COEFFICIENTS_CACHE[key] = coeffs
+    return coeffs
+
+
+def _shingle_int(s: str) -> int:
+    """Stable 64-bit integer digest of a shingle (sha256, first 8 bytes)."""
+    return int.from_bytes(hashlib.sha256(s.encode("utf-8")).digest()[:8], "big")
 
 
 def minhash_signature(
@@ -66,15 +87,20 @@ def minhash_signature(
 ) -> tuple[int, ...]:
     """Return the MinHash signature of ``text`` (length ``num_perm``).
 
-    Each component is min over shingles of one hash function. Empty text yields
-    a zero signature (all such docs collide and are confirmed by exact ratio,
-    which defines them as 1.0-similar -- correct).
+    Each component is min over shingles of one hash function h(s) = (a*x+b) % p.
+    The per-shingle digest x(s) is computed ONCE and reused across all
+    ``num_perm`` functions -- char-shingling yields many shingles per doc, so
+    recomputing sha256 per (function, shingle) was the hot path (review #7).
+    Empty text yields a zero signature (all such docs collide and are confirmed
+    by exact ratio, which defines them as 1.0-similar -- correct).
     """
     shingles = _shingles(text)
     if not shingles or shingles == {""}:
         return (0,) * num_perm
-    funcs = _make_hash_functions(num_perm, seed)
-    return tuple(min(f(s) for s in shingles) for f in funcs)
+    coeffs = _get_coefficients(num_perm, seed)
+    xs = [_shingle_int(s) for s in shingles]
+    p = _MERSENNE_PRIME
+    return tuple(min((a * x + b) % p for x in xs) for a, b in coeffs)
 
 
 def candidate_pairs(

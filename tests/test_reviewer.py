@@ -388,6 +388,24 @@ class TestFindDuplicatesLSH(_ReviewerTestBase):
         for d in lsh_results:
             self.assertGreaterEqual(d["similarity"] / 100.0, 0.7)
 
+    def test_near_dup_word_substitution_is_found(self) -> None:
+        # Regression (review findings #1/#5): a near-duplicate whose averaged
+        # difflib ratio is ~0.84 (a real duplicate) but whose WORD-shingle
+        # Jaccard is ~0.25 -- below the LSH threshold. Word-shingle MinHash
+        # silently dropped this pair ~95% of the time; char-shingle MinHash
+        # tracks the char-level ratio (Jaccard ~0.51) and finds it reliably.
+        self.store.add_lesson(
+            "Always check the config file", "Always check the config file"
+        )
+        self.store.add_lesson(
+            "Always verify the config file", "Always verify the config file"
+        )
+        dups = self.reviewer.find_duplicates(0.7)
+        pairs = {(d["lesson1"], d["lesson2"]) for d in dups}
+        self.assertIn(
+            ("Always check the config file", "Always verify the config file"), pairs
+        )
+
 
 @unittest.skipUnless(
     bool(os.environ.get("LEAFS_RUN_PERF_TESTS")),
@@ -395,20 +413,18 @@ class TestFindDuplicatesLSH(_ReviewerTestBase):
 )
 class TestFindDuplicatesPerfLSH(_ReviewerTestBase):
     def test_1000_lessons_under_5_seconds(self) -> None:
-        # Realistic sparse-duplicate corpus: 1000 lessons whose shingle sets
-        # are fully distinct (every 3-gram carries a unique per-lesson index),
-        # so LSH prunes the ~500k-pair space to ~0 candidates. One planted
-        # near-duplicate of L500 (identical body, near title) proves candidates
-        # are surfaced AND exact-confirmed. See assumption [t4-perf-fixture]:
-        # the plan's 7-template fixture created ~70k candidate pairs (candidate
-        # explosion no confirmation step can process in <5s); this fixture
-        # measures the property the spec targets (LSH pruning a large corpus).
+        # 1000 lessons with distinct content: the per-lesson index is woven
+        # into every token so char-shingles are essentially unique per lesson
+        # (few spurious LSH collisions) -- the common case for a real lesson
+        # store (mostly-distinct lessons, occasional near-duplicates). One
+        # planted near-duplicate of L500 (identical body) proves candidates
+        # surface and exact-confirm. See [t4-perf-fixture].
+        def _body(i: int) -> str:
+            return f"lesson {i}: " + " ".join(f"x{i}{c}{i}" for c in "abcdefgh")
+
         for i in range(1000):
-            body = f"word{i}a word{i}b word{i}c word{i}d word{i}e word{i}f"
-            self.store.add_lesson(f"L{i}", body)
-        self.store.add_lesson(
-            "L500-dup", "word500a word500b word500c word500d word500e word500f"
-        )
+            self.store.add_lesson(f"L{i}", _body(i))
+        self.store.add_lesson("L500-dup", _body(500))
         start = time.perf_counter()
         dups = self.reviewer.find_duplicates(0.7)
         elapsed = time.perf_counter() - start

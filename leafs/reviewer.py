@@ -19,6 +19,7 @@ import re
 from typing import Optional
 
 from leafs.core import Lesson, LessonStore
+from leafs.lsh import candidate_pairs, minhash_signature
 
 __all__ = ["LessonReviewer"]
 
@@ -88,16 +89,16 @@ class LessonReviewer:
         ``[0, 100]`` rounded to 1 decimal; ``similarity_threshold`` is a
         fraction in ``[0, 1]``. ``lesson1``/``lesson2`` are the lesson titles.
 
-        Performance (deferred-work #4): a MinHash+LSH pass over
-        ``leafs.lsh`` generates candidate pairs cheaply (near-linear); only
-        candidates are confirmed with the exact ``difflib`` ratio. Confirmed
+        Performance (deferred-work #4): a MinHash+LSH pass over ``leafs.lsh``
+        generates candidate pairs cheaply (near-linear); only candidates are
+        confirmed with the exact ``difflib`` ratio. Shingles are CHARACTER
+        n-grams so the LSH Jaccard tracks the char-level ratio (a word swap no
+        longer hides a near-duplicate -- review findings #1/#5). Confirmed
         results are byte-identical to the previous all-pairs scan; LSH only
         prunes the search space, so results are a subset (see assumption
         [t4-probabilistic]). Output order is (i, j) lexicographic, matching the
         prior nested-loop order.
         """
-        from leafs.lsh import candidate_pairs, minhash_signature
-
         lessons = self.store.get_all_lessons()
         if len(lessons) < 2:
             return []
