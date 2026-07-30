@@ -279,12 +279,16 @@ class MemoryJournal:
         return summary
 
     def pending(self) -> list[tuple[int, int]]:
-        """Unbuilt blocks whose two halves already exist, smallest first.
+        """Buildable-but-unbuilt blocks whose two halves already exist (children-ready), smallest first.
 
         Size-2 blocks are ready when both raw memories exist; larger blocks are
         ready when both child summaries are built. With nothing built this is
         exactly the leaf (size-2) backlog; higher levels surface only as their
         children get built, so the tree fills bottom-up.
+
+        Note: this is the *children-ready* subset -- it does NOT include
+        higher-level roll-ups until their children are built. ``nap`` should
+        consume :meth:`buildable` (all levels) instead. See F10.
         """
         T = len(self)
         todo: list[tuple[int, int]] = []
@@ -304,6 +308,24 @@ class MemoryJournal:
                         todo.append((lo, hi))
             size *= 2
         return todo
+
+    def buildable(self) -> list[tuple[int, int]]:
+        """All buildable-but-unbuilt blocks at EVERY level.
+
+        Unlike :meth:`pending` (children-ready only), this surfaces higher-level
+        roll-up work too -- it is the input contract for ``nap``. Built from
+        ``leafs.cover.buildable_blocks(T)`` minus already-built blocks.
+        """
+        from leafs.cover import buildable_blocks
+
+        T = len(self)
+        out: list[tuple[int, int]] = []
+        for lo, hi in buildable_blocks(T):
+            size = hi - lo
+            idx = lo // size
+            if idx >= self.level_count(size):
+                out.append((lo, hi))
+        return out
 
 
 def _now() -> str:

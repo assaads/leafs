@@ -234,5 +234,27 @@ class TestCorruptLineTolerance(_JournalTestBase):
         self.assertIsInstance(ctx, str)  # no exception
 
 
+class TestBuildable(_JournalTestBase):
+    def test_buildable_includes_higher_levels_pending_does_not(self):
+        for i in range(8):
+            self.j.append(f"m{i}")
+        # Nothing built yet.
+        sizes_buildable = {hi - lo for lo, hi in self.j.buildable()}
+        self.assertIn(2, sizes_buildable)
+        self.assertIn(4, sizes_buildable)   # buildable sees size-4 roll-ups
+        self.assertIn(8, sizes_buildable)
+        sizes_pending = {hi - lo for lo, hi in self.j.pending()}
+        self.assertNotIn(4, sizes_pending)  # pending is children-ready (size-2 only) before any build
+
+    def test_buildable_shrinks_as_blocks_are_built(self):
+        for i in range(4):
+            self.j.append(f"m{i}")
+        before = set(self.j.buildable())
+        self.j.build_summary(0, 2, compressor=lambda lo, hi, recs: "AB")
+        after = set(self.j.buildable())
+        self.assertNotIn((0, 2), after)
+        self.assertIn((0, 2), before)
+
+
 if __name__ == "__main__":
     unittest.main()
