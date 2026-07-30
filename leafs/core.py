@@ -28,6 +28,7 @@ enums → ``.name`` strings; ``tags`` → a single-line JSON array string;
 
 from __future__ import annotations
 
+import copy
 import datetime
 import json
 import os
@@ -290,7 +291,7 @@ class LessonStore:
         """Read LESSONS.md under a shared lock (POSIX) or plain read."""
         if fcntl is None:
             return self.lessons_file.read_text()
-        with open(self._lockfile, "w") as lockfh:
+        with open(self._lockfile, "a") as lockfh:
             fcntl.flock(lockfh, fcntl.LOCK_SH)
             try:
                 return self.lessons_file.read_text()
@@ -322,7 +323,7 @@ class LessonStore:
             text = header + "\n"
         tmp = self.lessons_file.with_name(self.lessons_file.name + ".tmp")
         if fcntl is not None:
-            with open(self._lockfile, "w") as lockfh:
+            with open(self._lockfile, "a") as lockfh:
                 fcntl.flock(lockfh, fcntl.LOCK_EX)
                 try:
                     # Write the temp file INSIDE the lock: two concurrent
@@ -345,13 +346,23 @@ class LessonStore:
         in-memory dict immediately (so reads within the block see them) but
         skip the file write; exactly one ``_flush_to_disk`` runs on outermost
         exit. Nested calls only flush when depth returns to 0.
+
+        Rollback (#8): if the block raises, the in-memory dict is restored to
+        a deep snapshot taken on entry and NO flush runs -- a failed batch
+        leaves the store (memory + disk) exactly as it was before, never
+        half-applied.
         """
         self._batch_depth += 1
+        snapshot = copy.deepcopy(self._lessons)  # rollback target (#8)
+        ok = False
         try:
             yield self
+            ok = True
         finally:
             self._batch_depth -= 1
-            if self._batch_depth == 0:
+            if not ok:
+                self._lessons = snapshot  # roll back; do not flush partial state
+            elif self._batch_depth == 0:
                 self._flush_to_disk()
 
     # ---- CRUD ----------------------------------------------------------

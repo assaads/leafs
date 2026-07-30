@@ -58,6 +58,15 @@ class TestAtomicWrite(unittest.TestCase):
         # Both survive only if A reloaded after B; at minimum no corruption:
         self.assertTrue(titles & {"FromA", "FromB"}, f"both titles lost: {titles}")
 
+    def test_lockfile_not_truncated_on_open(self) -> None:
+        # Opening the store / writing must not truncate .leafs.lock (#11).
+        # Append mode preserves any diagnostics (PID, timestamp) in the file.
+        lockfile = self.store.store_path / ".leafs.lock"
+        lockfile.write_text("pid-marker-12345\n")
+        reopened = LessonStore(self.tmpdir)  # _read_locked opens the lockfile
+        reopened.add_lesson("X", "c")  # _flush_to_disk opens the lockfile
+        self.assertIn("pid-marker-12345", lockfile.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
