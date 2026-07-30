@@ -105,8 +105,13 @@ class TemporalRetriever:
         blocks = cover(snapshot_T, self.budget)
         start = part * page
         page_blocks = blocks[start:start + page]
+        # Read once and slice, not per-index: each ``self.j.read(i)`` is O(i)
+        # (it walks the log from the top), so the per-block comprehension was
+        # O(T**2) over the page. ``read_all()`` skips corrupt lines exactly as
+        # ``read(i)`` does, so ``read_all()[i]`` == ``read(i)``.
+        memories = self.j.read_all()[:snapshot_T]
         members_by_block = {
-            (lo, hi): [self.j.read(i) for i in range(lo, min(hi, snapshot_T))]
+            (lo, hi): memories[lo:min(hi, snapshot_T)]
             for lo, hi in page_blocks
         }
         lines: list[str] = []

@@ -120,20 +120,27 @@ class MemoryJournal:
 
     def read_all(self) -> list[dict]:
         """All records in one pass. Corrupt/truncated lines are skipped
-        (counted in ``skipped_lines``) rather than crashing the read."""
-        self._skipped_lines = 0
+        (counted in ``skipped_lines``) rather than crashing the read.
+
+        The corrupt-line counter is a LOCAL tally; only the final assignment to
+        ``self._skipped_lines`` takes ``self._lock``. The file I/O itself is
+        unlocked (a concurrent ``read_all`` would race on the counter, not on
+        the read-only log file).
+        """
         out: list[dict] = []
-        if not self.log_path.exists():
-            return out
-        with open(self.log_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except json.JSONDecodeError:
-                    self._skipped_lines += 1
+        skipped = 0
+        if self.log_path.exists():
+            with open(self.log_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        out.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        skipped += 1
+        with self._lock:
+            self._skipped_lines = skipped
         return out
 
     @property
@@ -191,28 +198,39 @@ class MemoryJournal:
     # ---- migration from a LessonStore ----------------------------------
 
     def seed_from_lessons(self, lessons, since: Optional[str] = None) -> int:
-        """Append lesson titles not already present, oldest-first. ``since`` (an
-        ISO ``created_at``) skips lessons at or before it (incremental sync).
-        Returns the count appended.
+        """Append lesson titles not already present, oldest-first. Returns the
+        count appended.
+
+        Deduplication is by MEMBERSHIP -- ``(title, created_at)`` -- not by
+        timestamp: a lesson is appended only if that pair is not already in the
+        log. The previous timestamp skip (``created <= since``) silently dropped
+        genuinely-new lessons whose ``created_at`` equalled the high-water
+        (common -- ``created_at`` is date-granular and >1 lesson can share a
+        day) or was backdated, so it is no longer used. ``since`` is kept in the
+        signature for back-compat but membership is the authority.
 
         Order is by ``lesson.metadata.created_at`` so a high index means most
         recent -- what ``cover`` treats as the present. Tags migrate from
         ``lesson.metadata.tags``. The lesson's ``created_at`` is stamped as the
-        record's ``ts`` so :meth:`last_created_at` and ``since`` share one clock.
+        record's ``ts`` so :meth:`last_created_at` shares one clock with the
+        store.
         """
         ordered = sorted(
             lessons, key=lambda l: getattr(l.metadata, "created_at", "") or ""
         )
+        existing = {(r.get("text"), r.get("ts")) for r in self.read_all()}
         added = 0
         for lesson in ordered:
             created = getattr(lesson.metadata, "created_at", "") or ""
-            if since is not None and created and created <= since:
+            key = (lesson.title, created)
+            if key in existing:
                 continue
             self.append(
                 lesson.title,
                 tags=list(getattr(lesson.metadata, "tags", []) or []),
                 ts=created,
             )
+            existing.add(key)
             added += 1
         return added
 
@@ -355,7 +373,14 @@ class MemoryJournal:
 
     def zoom(self, lo: int, hi: int) -> list:
         """Return the two halves of block [lo, hi): raw memory for a size-1
-        half, else ``{"block": (a,b), "summary": <built or None>}``."""
+        half, else ``{"block": (a,b), "summary": <built or None>}``.
+
+        A size-1 block (``hi - lo == 1``) has no halves -- ``mid == lo`` would
+        make the first half ``(lo, lo)`` (degenerate). Return the single raw
+        memory instead.
+        """
+        if hi - lo == 1:
+            return [self.read(lo)]
         mid = (lo + hi) // 2
         out = []
         for a, b in ((lo, mid), (mid, hi)):

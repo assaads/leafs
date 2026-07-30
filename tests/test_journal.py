@@ -224,6 +224,10 @@ class TestCorruptLineTolerance(_JournalTestBase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["text"], "good one")
         self.assertEqual(self.j.skipped_lines, 1)
+        # __len__ must also skip the corrupt line (the core of the F11 patch):
+        # without this, len(journal) > len(read_all()) and cover(len(journal))
+        # would slice into empty member lists.
+        self.assertEqual(len(self.j), 1)
 
     def test_context_does_not_crash_on_corrupt_line(self):
         from leafs.temporal import TemporalRetriever
@@ -232,6 +236,9 @@ class TestCorruptLineTolerance(_JournalTestBase):
             f.write('{"i": 99, "text": "broken\n')
         ctx = TemporalRetriever(self.j, budget=96).context()
         self.assertIsInstance(ctx, str)  # no exception
+        # the good memories actually render (cover(2,96) -> size-1 blocks)
+        self.assertIn("a", ctx)
+        self.assertIn("b", ctx)
 
 
 class TestBuildable(_JournalTestBase):
@@ -273,6 +280,14 @@ class TestZoom(_JournalTestBase):
         self.assertEqual(len(out), 2)
         self.assertEqual(out[0]["text"], "a")
         self.assertEqual(out[1]["text"], "b")
+
+    def test_zoom_size_1_block_returns_single_raw_memory(self):
+        # P4: zoom(0,1) on a size-1 block must return the single raw memory,
+        # not a degenerate {"block":(0,0),"summary":None} from mid==lo.
+        self.j.append("only")
+        out = self.j.zoom(0, 1)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["text"], "only")
 
 
 if __name__ == "__main__":

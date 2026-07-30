@@ -23,6 +23,26 @@ def nap_prompt(lo: int, hi: int, remaining: int) -> str:
 
 
 def apply_nap(journal, lo: int, hi: int, summary: str) -> bool:
-    """Write ``summary`` for block [lo, hi) and return True if it is no longer buildable."""
-    journal.build_summary(lo, hi, compressor=lambda _lo, _hi, _recs: summary)
+    """Write ``summary`` for block [lo, hi) and return True if it is no longer
+    buildable; return False if the block is rejected or the build fails.
+
+    Children-ready guard: a parent block (size > 2) requires both child
+    summaries to already be built; ``build_summary`` would otherwise feed the
+    compressor EMPTY child summaries and create a parent without children
+    (violating the dense-prefix invariant). Size-2 blocks have size-1
+    raw-memory children that always exist, so they remain always-compressible
+    (bottom-up ``nap-next`` still works).
+
+    A ``build_summary`` exception (out-of-order, misaligned, compressor error)
+    is swallowed and reported as ``False`` rather than propagating -- the CLI's
+    ``rejected`` branch depends on a boolean.
+    """
+    if hi - lo > 2:
+        mid = (lo + hi) // 2
+        if journal.get_summary(lo, mid) is None or journal.get_summary(mid, hi) is None:
+            return False
+    try:
+        journal.build_summary(lo, hi, compressor=lambda _lo, _hi, _recs: summary)
+    except Exception:
+        return False
     return (lo, hi) not in journal.buildable()

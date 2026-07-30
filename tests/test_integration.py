@@ -1393,6 +1393,72 @@ class TestIncrementalSync(unittest.TestCase):
         self.assertIn("first", ctx)                 # both present, no duplication
         self.assertEqual(ctx.count("first"), 1)
 
+    def test_same_created_at_both_lessons_present_no_duplication(self):
+        # P1: membership dedup, not timestamp. A second lesson learned AFTER the
+        # first seed but sharing the SAME created_at as the high-water must still
+        # appear -- the old ``created <= since`` skip dropped it silently.
+        import tempfile, shutil
+        from leafs.integration import leaFS
+        store = tempfile.mkdtemp(prefix="sync-sameday-")
+        log = tempfile.mkdtemp(prefix="synclog-sameday-")
+        try:
+            fs = leaFS(store, log)
+            fs.learn("alpha", "body", created_at="2026-07-15")
+            fs.temporal_context()                   # seeds "alpha" (ts=2026-07-15)
+            fs.learn("beta", "body", created_at="2026-07-15")  # SAME day, after seed
+            fs.sync_from_learnings()                # must append "beta"
+            ctx = fs.temporal_context()
+            self.assertIn("alpha", ctx)
+            self.assertIn("beta", ctx)
+            self.assertEqual(ctx.count("alpha"), 1)
+            self.assertEqual(ctx.count("beta"), 1)
+        finally:
+            shutil.rmtree(store, ignore_errors=True)
+            shutil.rmtree(log, ignore_errors=True)
+
+    def test_backdated_new_lesson_is_present_after_sync(self):
+        # P1: a new lesson whose created_at is EARLIER than an already-synced
+        # lesson must still appear -- the old ``created <= since`` skip treated
+        # it as already-seen (since == the recent lesson's high-water).
+        import tempfile, shutil
+        from leafs.integration import leaFS
+        store = tempfile.mkdtemp(prefix="sync-backdated-")
+        log = tempfile.mkdtemp(prefix="synclog-backdated-")
+        try:
+            fs = leaFS(store, log)
+            fs.learn("recent", "body", created_at="2026-06-01")
+            fs.temporal_context()                   # seeds "recent" (high-water)
+            fs.learn("old", "body", created_at="2026-01-01")  # backdated, new
+            fs.sync_from_learnings()
+            ctx = fs.temporal_context()
+            self.assertIn("recent", ctx)
+            self.assertIn("old", ctx)
+            self.assertEqual(ctx.count("old"), 1)
+        finally:
+            shutil.rmtree(store, ignore_errors=True)
+            shutil.rmtree(log, ignore_errors=True)
+
+    def test_sync_from_learnings_is_idempotent(self):
+        # P1: calling sync_from_learnings() twice must not duplicate any lesson
+        # (membership dedup is authoritative, not the high-water timestamp).
+        import tempfile, shutil
+        from leafs.integration import leaFS
+        store = tempfile.mkdtemp(prefix="sync-idem-")
+        log = tempfile.mkdtemp(prefix="synclog-idem-")
+        try:
+            fs = leaFS(store, log)
+            fs.learn("one", "body", created_at="2026-01-01")
+            fs.learn("two", "body", created_at="2026-01-01")  # same day
+            fs.temporal_context()
+            fs.sync_from_learnings()
+            fs.sync_from_learnings()                # idempotent second call
+            ctx = fs.temporal_context()
+            self.assertEqual(ctx.count("one"), 1)
+            self.assertEqual(ctx.count("two"), 1)
+        finally:
+            shutil.rmtree(store, ignore_errors=True)
+            shutil.rmtree(log, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
