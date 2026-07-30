@@ -221,6 +221,18 @@ class leaFS:
             self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
         return self.journal.zoom(lo, hi)
 
+    def nap(self, lo: int, hi: int, summary: str) -> bool:
+        from leafs.nap import apply_nap
+        if self.journal is None:
+            self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
+        return apply_nap(self.journal, lo, hi, summary)
+
+    def nap_queue(self, limit: int = 8) -> list[tuple[int, int]]:
+        """The next ``limit`` blocks the agent should compress (buildable, smallest first)."""
+        if self.journal is None:
+            self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
+        return self.journal.buildable()[:limit]
+
     # ------------------------------------------------------------------
     # review / metrics
     # ------------------------------------------------------------------

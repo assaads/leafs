@@ -123,6 +123,17 @@ def _build_parser(config: Optional[dict] = None) -> argparse.ArgumentParser:
     )
     p_zoom.add_argument("range", help="block range lo-hi, e.g. 0-4")
 
+    # nap ---------------------------------------------------------------
+    p_nap = sub.add_parser(
+        "nap", parents=[common], help="write a compressed summary for a block"
+    )
+    p_nap.add_argument("range", help="block range lo-hi, e.g. 0-1")
+    p_nap.add_argument("summary", help="the compressed one-line summary")
+    p_next = sub.add_parser(
+        "nap-next", parents=[common], help="show the next blocks needing compression"
+    )
+    p_next.add_argument("--limit", type=int, default=8)
+
     # list --------------------------------------------------------------
     sub.add_parser("list", parents=[common], help="list all lesson titles")
 
@@ -224,6 +235,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 else:
                     blk = half["block"]
                     print(f"[#{blk[0]}-{blk[1] - 1}] {half.get('summary') or '(unbuilt)'}")
+            return 0
+
+        if cmd == "nap":
+            lo_s, hi_s = args.range.split("-")
+            print("ok" if fs.nap(int(lo_s), int(hi_s), args.summary) else "rejected")
+            return 0
+
+        if cmd == "nap-next":
+            for lo, hi in fs.nap_queue(limit=args.limit):
+                print(f"{lo}-{hi - 1}")
             return 0
 
         if cmd == "list":
