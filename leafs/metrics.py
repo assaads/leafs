@@ -59,7 +59,7 @@ class MetricsCollector:
     # aggregation
     # ------------------------------------------------------------------ #
     def collect_metrics(self) -> dict[str, Any]:
-        """Return a 9-key metrics snapshot of the store.
+        """Return a 10-key metrics snapshot (9 canonical keys + deprecated alias).
 
         Keys: ``total_lessons``, ``active_lessons``, ``status_stale_lessons``
         (alias ``stale_lessons``),
