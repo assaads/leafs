@@ -79,8 +79,8 @@ fraud_notes: []
 
 - [x] T1 `tests/test_journal.py::TestCorruptLineTolerance` -- test: read_all/read skip corrupt JSONL; skipped_lines counts them; context() does not crash on a corrupt line
 - [x] T1 `leafs/journal.py` -- implement: tolerant read_all (try/except JSONDecodeError, count in _skipped_lines) + tolerant read (i-th parsed record) + skipped_lines property -- verify: `pytest tests/test_journal.py::TestCorruptLineTolerance -q` exit 0 AND `pytest tests/test_journal.py -q` all green -- F11 review hardening
-- [ ] T2 `tests/test_temporal.py::TestLeafsScore` -- test: tag-match+recency beats plain; leafs_score exists
-- [ ] T2 `leafs/temporal.py` -- implement: leafs_score(memory,active_domains) mirroring score_learning weights (domain +2.0, conf×0.5, recency from ts); make TemporalRetriever default; keep default_score alias; ADD `from datetime import datetime,timezone`; extend __all__ -- verify: `pytest tests/test_temporal.py::TestLeafsScore -q` exit 0 AND `pytest tests/test_temporal.py tests/test_journal.py -q` green -- F9
+- [x] T2 `tests/test_temporal.py::TestLeafsScore` -- test: tag-match+recency beats plain; leafs_score exists
+- [x] T2 `leafs/temporal.py` -- implement: leafs_score(memory,active_domains) mirroring score_learning weights (domain +2.0, conf×0.5, recency from ts); make TemporalRetriever default; keep default_score alias; ADD `from datetime import datetime,timezone`; extend __all__ -- verify: `pytest tests/test_temporal.py::TestLeafsScore -q` exit 0 AND `pytest tests/test_temporal.py tests/test_journal.py -q` green -- F9
 - [ ] T3 `tests/test_journal.py::TestBuildable` -- test: buildable() includes higher-level roll-ups that pending() does not; buildable shrinks as blocks are built
 - [ ] T3 `leafs/journal.py` -- implement: buildable()->list[(lo,hi)] via cover.buildable_blocks minus built; doc pending() -- verify: `pytest tests/test_journal.py::TestBuildable -q` exit 0 AND `pytest tests/test_journal.py -q` green -- F10 nap-input contract
 - [ ] T4 `tests/test_recall.py` -- test: returns matching+ranked+capped; empty query returns all ranked

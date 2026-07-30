@@ -13,14 +13,47 @@ Stdlib-only. ``score`` is injectable so the plugin can pass its real
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from leafs.cover import cover
 from leafs.journal import MemoryJournal
 
-__all__ = ["TemporalRetriever", "default_score", "DEFAULT_BUDGET"]
+__all__ = ["TemporalRetriever", "default_score", "leafs_score", "DEFAULT_BUDGET"]
 
 DEFAULT_BUDGET = 96
+
+
+def leafs_score(memory: dict, active_domains: Optional[list] = None) -> float:
+    """Relevance score mirroring ``scripts.lib.retrieval.score_learning``'s
+    weights, adapted to the journal record shape ``{i, ts, text, tags}``.
+
+    Weights (match score_learning): domain match +2.0 each; confidence default
+    0.5 x 0.5; recency bonus from ``ts`` (recent <7d: +0.5, <30d: +0.2).
+    Journal records carry no scope/recurrence/type/quality, so those terms
+    default to zero -- wiring richer metadata into the journal is a later task.
+    """
+    score = 0.0
+    tags = memory.get("tags", []) or []
+    if active_domains:
+        for d in active_domains:
+            if d in tags:
+                score += 2.0
+    # confidence factor (journal records have none -> default 0.5)
+    score += 0.5 * 0.5
+    # recency bonus from ts
+    ts = memory.get("ts", "") or ""
+    if ts:
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            days_old = (datetime.now(timezone.utc) - dt).days
+            if days_old < 7:
+                score += 0.5
+            elif days_old < 30:
+                score += 0.2
+        except (ValueError, TypeError):
+            pass
+    return score
 
 
 def default_score(memory: dict, active_domains: Optional[list] = None) -> float:
@@ -49,7 +82,7 @@ class TemporalRetriever:
     ) -> None:
         self.j = journal
         self.budget = budget
-        self.score = score or default_score
+        self.score = score or leafs_score
 
     def context(self, active_domains: Optional[list] = None) -> str:
         """Return <= ``budget`` lines: the hybrid constant-size context.

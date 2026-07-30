@@ -98,5 +98,17 @@ class TestHybridContext(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class TestLeafsScore(unittest.TestCase):
+    def test_tag_match_and_recency_both_beat_plain(self):
+        from leafs.temporal import leafs_score
+        from datetime import datetime, timezone, timedelta
+        recent = {"i": 0, "ts": datetime.now(timezone.utc).isoformat(), "text": "x", "tags": ["backend"]}
+        old = {"i": 1, "ts": (datetime.now(timezone.utc) - timedelta(days=400)).isoformat(), "text": "y", "tags": ["frontend"]}
+        s_recent = leafs_score(recent, active_domains=["backend"])
+        s_old = leafs_score(old, active_domains=["backend"])
+        self.assertGreater(s_recent, s_old)            # tag match + recency
+        self.assertGreater(s_recent, leafs_score(old))  # recent beats old even without active_domains
+
+
 if __name__ == "__main__":
     unittest.main()
