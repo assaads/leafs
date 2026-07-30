@@ -222,7 +222,11 @@ class MemoryJournal:
         added = 0
         for lesson in ordered:
             created = getattr(lesson.metadata, "created_at", "") or ""
-            key = (lesson.title, created)
+            # B2: dedup on the SAME normalization ``append`` stores, not the raw
+            # title. A title > SUMMARY_CHARS or with irregular whitespace has
+            # stored != raw, so a raw-title key re-appended it on every sync.
+            norm = " ".join(str(lesson.title).split())[:SUMMARY_CHARS]
+            key = (norm, created)
             if key in existing:
                 continue
             self.append(
@@ -276,7 +280,13 @@ class MemoryJournal:
         with open(self._tree_path(size), "rb") as f:
             f.seek(idx * _SUMMARY_REC)
             chunk = f.read(_SUMMARY_REC)
-        text = chunk.decode("utf-8").rstrip(" ")
+        # E3: ``_encode_fixed_record`` truncates over-long records to the fixed
+        # byte width and strips trailing CONTINUATION bytes, but a cut multibyte
+        # sequence can leave a dangling LEADING byte at the record tail, making
+        # the chunk invalid UTF-8. ``errors="replace"`` preserves the fixed-byte
+        # layout and never crashes (a truncated tail renders with a replacement
+        # char); the never-crash invariant matters more than exact equality.
+        text = chunk.decode("utf-8", errors="replace").rstrip(" ")
         if not text:
             return None
         header = f"#{lo}-{hi - 1} "
@@ -378,8 +388,15 @@ class MemoryJournal:
         A size-1 block (``hi - lo == 1``) has no halves -- ``mid == lo`` would
         make the first half ``(lo, lo)`` (degenerate). Return the single raw
         memory instead.
+
+        E4: ``[lo, hi)`` must be an aligned power-of-two block (size 2**k with
+        ``lo % size == 0``); otherwise the descent is meaningless and silently
+        returns a wrong result. A size-1 block (2**0) is always valid.
         """
-        if hi - lo == 1:
+        size = hi - lo
+        if size < 1 or (size & (size - 1)) != 0 or lo % size != 0:
+            raise ValueError(f"[{lo},{hi}) is not an aligned power-of-two block")
+        if size == 1:
             return [self.read(lo)]
         mid = (lo + hi) // 2
         out = []

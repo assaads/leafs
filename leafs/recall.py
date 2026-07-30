@@ -18,6 +18,9 @@ def recall(journal, query: str, active_domains: Optional[list] = None,
     """Return memories matching ``query`` (substring on text+tags), ranked by
     ``leafs_score`` and capped at ``cap``. An empty/blank query returns all
     memories ranked (no filter)."""
+    # E8: a negative cap must not become end-relative slicing (hits[:-1]
+    # returned all-but-one). Clamp to >= 0 before slicing.
+    cap = max(0, int(cap))
     terms = [w for w in (query or "").lower().split() if w]
     hits: list[dict] = []
     for m in journal.read_all():

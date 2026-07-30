@@ -1079,6 +1079,29 @@ class TestCLI(unittest.TestCase):
         )
         self.assertNotEqual(rc2, 0)
 
+    # ---- zoom inclusive range (B5) ------------------------------------
+    def test_zoom_cli_parses_inclusive_range(self):
+        # B5: zoom displays inclusive labels (#2-3) but parsed half-open, so
+        # "zoom 0-3" mapped to zoom(0,3) -- a non-power-of-two that the E4
+        # validation now rejects -- instead of block [0,4). The dispatch must
+        # convert inclusive->half-open like the nap command so a displayed
+        # label round-trips.
+        from leafs import leaFS
+
+        fs = leaFS(self.store, self.log)
+        for i in range(4):
+            fs.learn(f"z{i}", "body")
+        fs.temporal_context()         # seed 4 records
+        fs.nap(0, 2, "AB merged")     # build summary for block (0,2)
+        rc, out, err = self._run(
+            ["zoom", "0-3", "--store", self.store, "--log", self.log]
+        )
+        self.assertEqual(rc, 0)
+        # block (0,4): left half (0,2) carries the built summary; the right
+        # half (2,4) is unbuilt. "0-3" inclusive -> [0,4) half-open.
+        self.assertIn("AB merged", out)
+        self.assertIn("#2-3", out)
+
 
 # ---------------------------------------------------------------------------
 # Cross-cutting review fix -- config wiring (review / metrics / cli)
@@ -1458,6 +1481,64 @@ class TestIncrementalSync(unittest.TestCase):
         finally:
             shutil.rmtree(store, ignore_errors=True)
             shutil.rmtree(log, ignore_errors=True)
+
+    def test_long_and_irregular_whitespace_title_not_duplicated(self):
+        # B2: dedup must key on the NORMALIZED title -- the same normalization
+        # ``append`` applies (" ".join(split())[:SUMMARY_CHARS]) -- not the raw
+        # title. A >SUMMARY_CHARS title or one with irregular whitespace has
+        # stored != raw, so the raw-key dedup re-appended it on every sync.
+        import tempfile, shutil
+        from leafs.integration import leaFS
+        from leafs.journal import SUMMARY_CHARS
+        store = tempfile.mkdtemp(prefix="sync-norm-")
+        log = tempfile.mkdtemp(prefix="synclog-norm-")
+        try:
+            fs = leaFS(store, log)
+            long_title = "x" * 300            # > SUMMARY_CHARS (280)
+            ws_title = "hello   world"        # collapses to "hello world"
+            fs.learn(long_title, "body", created_at="2026-01-01")
+            fs.learn(ws_title, "body", created_at="2026-01-01")
+            fs.temporal_context()             # first seed normalizes on append
+            # second sync must add 0 (membership dedup on normalized text)
+            self.assertEqual(fs.sync_from_learnings(), 0)
+            ctx = fs.temporal_context()
+            # each normalized form appears exactly once, never duplicated
+            self.assertEqual(ctx.count("x" * SUMMARY_CHARS), 1)
+            self.assertEqual(ctx.count("hello world"), 1)
+        finally:
+            shutil.rmtree(store, ignore_errors=True)
+            shutil.rmtree(log, ignore_errors=True)
+
+
+class TestRecallSync(unittest.TestCase):
+    """B7: leaFS.recall syncs new lessons before searching (always-fresh)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="leafs-recall-sync-")
+        self.store_dir = f"{self.tmp}/store"
+        self.log_dir = f"{self.tmp}/logs"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _fs(self):
+        from leafs.integration import leaFS
+        return leaFS(self.store_dir, self.log_dir)
+
+    def test_recall_finds_lesson_learned_after_first_seed(self):
+        # B7: recall seeded only when the journal was empty; after the first
+        # seed it never synced, so lessons learned later were invisible to
+        # recall (unlike temporal_context, which always syncs). recall must
+        # sync_from_learnings() before searching.
+        fs = self._fs()
+        fs.learn("alpha seeded", "body", tags=["backend"])
+        fs.temporal_context()   # first seed -> journal holds "alpha seeded"
+        fs.learn("beta fresh", "body", tags=["backend"])  # added after seed
+        hits = fs.recall("beta fresh")
+        self.assertTrue(
+            any("beta fresh" in h.get("text", "") for h in hits),
+            "recall did not surface a lesson learned after the first seed",
+        )
 
 
 if __name__ == "__main__":

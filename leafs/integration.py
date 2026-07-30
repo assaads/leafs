@@ -217,13 +217,19 @@ class leaFS:
 
     def recall(self, query: str, cap: int = 96,
                active_domains: Optional[list] = None) -> list[dict]:
-        """On-demand search over the temporal journal (seeds it first if empty)."""
+        """On-demand search over the temporal journal (always-fresh).
+
+        Mirrors ``temporal_context``: sync new lessons from the store before
+        searching so lessons learned since the last seed are visible. The sync
+        is idempotent (membership-deduped), so it is safe to run every call.
+        """
         from leafs.recall import recall as _recall
-        if self.journal is None or len(self.journal) == 0:
-            if self.journal is None:
-                self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
-            if len(self.journal) == 0:
-                self.journal.seed_from_lessons(self.store.get_all_lessons())
+        if self.journal is None:
+            self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
+        # B7: sync before every search so new lessons are visible. Previously
+        # recall seeded only when the journal was empty, so anything learned
+        # after the first seed was invisible to recall (unlike temporal_context).
+        self.sync_from_learnings()
         return _recall(self.journal, query, active_domains=active_domains, cap=cap)
 
     def zoom(self, lo: int, hi: int) -> list:
@@ -238,10 +244,18 @@ class leaFS:
         return apply_nap(self.journal, lo, hi, summary)
 
     def nap_queue(self, limit: int = 8) -> list[tuple[int, int]]:
-        """The next ``limit`` blocks the agent should compress (buildable, smallest first)."""
+        """The next ``limit`` blocks the agent should compress (children-ready, smallest first).
+
+        Returns ``pending()`` -- the children-ready subset of buildable blocks
+        -- so every queued block is one ``apply_nap`` can actually compress.
+        ``buildable()`` would include higher-level roll-ups whose children
+        aren't built yet; ``apply_nap`` rejects those (children-ready guard),
+        so it is the wrong input for nap-next. ``buildable()`` stays available
+        separately for total-remaining-work visibility.
+        """
         if self.journal is None:
             self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
-        return self.journal.buildable()[:limit]
+        return self.journal.pending()[:limit]
 
     # ------------------------------------------------------------------
     # review / metrics

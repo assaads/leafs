@@ -50,6 +50,12 @@ def leafs_score(memory: dict, active_domains: Optional[list] = None) -> float:
     if ts:
         try:
             dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            # Seeded records carry date-only ``ts`` (e.g. "2026-01-01") which
+            # fromisoformat parses as a NAIVE datetime. aware-minus-naive raises
+            # TypeError (caught below), silently dropping the recency bonus for
+            # ALL seeded records. Treat naive as UTC before the subtraction.
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
             days_old = (datetime.now(timezone.utc) - dt).days
             if days_old < 7:
                 score += 0.5
@@ -101,15 +107,32 @@ class TemporalRetriever:
         snapshot_T = T if T is not None else len(self.j)
         if snapshot_T == 0:
             return ""
-        page = page_size or self.budget
-        blocks = cover(snapshot_T, self.budget)
-        start = part * page
-        page_blocks = blocks[start:start + page]
         # Read once and slice, not per-index: each ``self.j.read(i)`` is O(i)
         # (it walks the log from the top), so the per-block comprehension was
         # O(T**2) over the page. ``read_all()`` skips corrupt lines exactly as
         # ``read(i)`` does, so ``read_all()[i]`` == ``read(i)``.
-        memories = self.j.read_all()[:snapshot_T]
+        memories = self.j.read_all()
+        # E2: a caller-supplied ``T`` may overshoot the actual valid-record
+        # count (``read_all`` can be shorter than ``T`` once corrupt lines are
+        # skipped, or the caller simply passes T > len). ``cover(snapshot_T,
+        # ...)`` would then yield trailing blocks whose member slice is empty
+        # -> ``max(members, ...)`` raised ValueError. Clamp snapshot_T to the
+        # real record count so snapshot/part semantics for the valid range are
+        # unchanged and context() never crashes.
+        if len(memories) < snapshot_T:
+            snapshot_T = len(memories)
+        if snapshot_T == 0:
+            return ""
+        memories = memories[:snapshot_T]
+        # E9: ``page_size or self.budget`` treated ``page_size=0`` as falsy and
+        # fell through to the full budget. Only ``None`` means "use budget"; a
+        # non-positive page size yields an empty context.
+        page = self.budget if page_size is None else page_size
+        if page <= 0:
+            return ""
+        blocks = cover(snapshot_T, self.budget)
+        start = part * page
+        page_blocks = blocks[start:start + page]
         members_by_block = {
             (lo, hi): memories[lo:min(hi, snapshot_T)]
             for lo, hi in page_blocks

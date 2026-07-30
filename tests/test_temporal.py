@@ -109,6 +109,20 @@ class TestLeafsScore(unittest.TestCase):
         self.assertGreater(s_recent, s_old)            # tag match + recency
         self.assertGreater(s_recent, leafs_score(old))  # recent beats old even without active_domains
 
+    def test_date_only_naive_ts_scores_recency(self):
+        # E1: seeded records carry date-only ``ts`` (e.g. "2026-01-01").
+        # fromisoformat yields a NAIVE datetime; aware-minus-naive raises
+        # TypeError, which the try/except swallowed -> the recency bonus was
+        # silently dropped for ALL seeded records. A recent date-only-ts record
+        # must now score HIGHER than an old date-only-ts record.
+        from datetime import date, timedelta
+        from leafs.temporal import leafs_score
+        today = date.today().isoformat()
+        old_day = (date.today() - timedelta(days=400)).isoformat()
+        recent = {"i": 0, "ts": today, "text": "x", "tags": []}
+        old = {"i": 1, "ts": old_day, "text": "y", "tags": []}
+        self.assertGreater(leafs_score(recent), leafs_score(old))
+
 
 class TestSnapshotT(unittest.TestCase):
     def setUp(self):
@@ -140,6 +154,35 @@ class TestSnapshotT(unittest.TestCase):
         p0 = r.context(part=0, page_size=16)
         p1 = r.context(part=1, page_size=16)
         self.assertNotEqual(p0, p1)
+
+    def test_page_size_zero_returns_empty_string(self):
+        # E9: ``page = page_size or self.budget`` made page_size=0 fall through
+        # to the full budget. A zero-size page must yield empty context.
+        from leafs.temporal import TemporalRetriever
+        r = TemporalRetriever(self.j, budget=16)
+        self.assertEqual(r.context(page_size=0), "")
+
+
+class TestContextTLargerThanRecords(unittest.TestCase):
+    """E2: context(T=large) must never crash even with few records."""
+
+    def setUp(self):
+        import tempfile, shutil
+        from leafs.journal import MemoryJournal
+        self.d = tempfile.mkdtemp(prefix="snap-few-")
+        self.j = MemoryJournal(self.d)
+        for i in range(3):
+            self.j.append(f"m{i}")
+        self._rmtree = lambda: shutil.rmtree(self.d, ignore_errors=True)
+
+    def tearDown(self):
+        self._rmtree()
+
+    def test_three_records_T_ten_no_crash(self):
+        from leafs.temporal import TemporalRetriever
+        r = TemporalRetriever(self.j, budget=16)
+        ctx = r.context(T=10, page_size=16)
+        self.assertIsInstance(ctx, str)  # no ValueError on empty member slice
 
 
 if __name__ == "__main__":

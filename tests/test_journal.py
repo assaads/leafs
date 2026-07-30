@@ -168,6 +168,24 @@ class TestGetSummaryStripsHeader(_JournalTestBase):
         # No "#0-1 " storage header leaked into the returned text.
         self.assertEqual(self.j.get_summary(0, 2), "ACTUAL SUMMARY TEXT")
 
+    def test_get_summary_does_not_crash_on_truncated_multibyte(self):
+        # E3: _encode_fixed_record truncates a record whose UTF-8 byte length
+        # crosses the fixed-record boundary. It strips trailing CONTINUATION
+        # bytes (0x80-0xBF) but can leave a dangling LEADING byte -- the first
+        # byte of a cut multibyte sequence -- so the on-disk record is invalid
+        # UTF-8 and ``chunk.decode("utf-8")`` raised UnicodeDecodeError. The
+        # never-crash invariant requires ``errors="replace"``.
+        self.j.append("a")
+        self.j.append("b")
+        # "é" is 2 UTF-8 bytes (0xC3 0xA9). 280 of them = 560 summary bytes;
+        # with the 5-byte "#0-1 " header the 312-byte truncation lands on a
+        # leading byte, leaving it dangling at the record tail.
+        two_byte = "é"
+        self.j.build_summary(0, 2, compressor=lambda lo, hi, recs: two_byte * 280)
+        # must return a str without raising (replacement chars are acceptable)
+        result = self.j.get_summary(0, 2)
+        self.assertIsInstance(result, str)
+
 
 class TestReadEmptyJournal(unittest.TestCase):
     """F5: read() on an empty journal raises IndexError (not UnboundLocalError)."""
@@ -288,6 +306,20 @@ class TestZoom(_JournalTestBase):
         out = self.j.zoom(0, 1)
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0]["text"], "only")
+
+    def test_zoom_non_power_of_two_range_raises(self):
+        # E4: zoom(0,3) (size 3, not a power of two) silently produced a wrong
+        # result. It must raise ValueError instead. A size-1 block (2**0) and
+        # an aligned power-of-two block stay valid.
+        for i in range(4):
+            self.j.append(f"m{i}")
+        with self.assertRaises(ValueError):
+            self.j.zoom(0, 3)            # size 3 -> not a power of two
+        with self.assertRaises(ValueError):
+            self.j.zoom(1, 3)            # size 2 but misaligned (1 % 2 != 0)
+        # valid aligned power-of-two still works
+        out = self.j.zoom(0, 4)
+        self.assertEqual(len(out), 2)
 
 
 if __name__ == "__main__":

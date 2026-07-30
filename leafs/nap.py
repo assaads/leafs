@@ -36,7 +36,14 @@ def apply_nap(journal, lo: int, hi: int, summary: str) -> bool:
     A ``build_summary`` exception (out-of-order, misaligned, compressor error)
     is swallowed and reported as ``False`` rather than propagating -- the CLI's
     ``rejected`` branch depends on a boolean.
+
+    An empty/whitespace summary is rejected up front: otherwise
+    ``build_summary`` writes a header-only record whose ``get_summary`` returns
+    the storage header as the summary text, and the block can never be rebuilt
+    (``level_count`` already counts it built) -- permanently bricked.
     """
+    if not summary or not str(summary).strip():
+        return False
     if hi - lo > 2:
         mid = (lo + hi) // 2
         if journal.get_summary(lo, mid) is None or journal.get_summary(mid, hi) is None:

@@ -121,7 +121,7 @@ def _build_parser(config: Optional[dict] = None) -> argparse.ArgumentParser:
     p_zoom = sub.add_parser(
         "zoom", parents=[common], help="expand a block into its two halves"
     )
-    p_zoom.add_argument("range", help="block range lo-hi, e.g. 0-4")
+    p_zoom.add_argument("range", help="block range lo-hi, e.g. 0-3 (inclusive)")
 
     # nap ---------------------------------------------------------------
     p_nap = sub.add_parser(
@@ -229,7 +229,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if cmd == "zoom":
             lo_s, hi_s = args.range.split("-")
-            for half in fs.zoom(int(lo_s), int(hi_s)):
+            # B5: zoom displays inclusive labels (#2-3); parse inclusive->half-open
+            # so a displayed label round-trips. "zoom 0-3" -> block [0,4).
+            for half in fs.zoom(int(lo_s), int(hi_s) + 1):
                 if "text" in half:
                     print(f"[#{half.get('i')}] {half.get('text','')}")
                 else:
@@ -239,7 +241,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if cmd == "nap":
             lo_s, hi_s = args.range.split("-")
-            print("ok" if fs.nap(int(lo_s), int(hi_s), args.summary) else "rejected")
+            # The displayed range / nap_prompt / help are INCLUSIVE (e.g.
+            # "0-1" means memories #0 and #1 = block [0, 2)). Convert to the
+            # half-open API: hi_s + 1. Without this, "leafs nap 0-1" mapped to
+            # nap(0,1) (size<2) and was always rejected -- the whole nap
+            # workflow was unusable.
+            print("ok" if fs.nap(int(lo_s), int(hi_s) + 1, args.summary) else "rejected")
             return 0
 
         if cmd == "nap-next":
