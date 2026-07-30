@@ -432,6 +432,48 @@ class TestFindDuplicatesPerfLSH(_ReviewerTestBase):
         pairs = {(d["lesson1"], d["lesson2"]) for d in dups}
         self.assertIn(("L500", "L500-dup"), pairs)
 
+    def test_denser_corpus_under_5_seconds(self) -> None:
+        # Denser than the sparse 1000-fixture: shared sentence structure yields
+        # many candidate pairs (~11k for 150 lessons) that the exact ratio then
+        # confirms/rejects -- exercises the confirmation step the sparse fixture
+        # sidesteps. Still comfortably under <5s. (#6)
+        def _body(i: int) -> str:
+            return (
+                f"always review the merge request carefully before approving "
+                f"batch {i} item {i}"
+            )
+
+        for i in range(150):
+            self.store.add_lesson(f"D{i}", _body(i))
+        self.store.add_lesson("D10-dup", _body(10))
+        start = time.perf_counter()
+        dups = self.reviewer.find_duplicates(0.7)
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 5.0, f"find_duplicates took {elapsed:.2f}s")
+        pairs = {(d["lesson1"], d["lesson2"]) for d in dups}
+        self.assertIn(("D10", "D10-dup"), pairs)
+
+
+class TestFindDuplicatesPerfSmoke(_ReviewerTestBase):
+    """Non-gated perf smoke (review #6): runs in EVERY CI run (no
+    ``LEAFS_RUN_PERF_TESTS`` gate) so a gross find_duplicates regression is
+    caught even when the opt-in perf tests are skipped. Lighter than the gated
+    1000-lesson test to avoid CI flakiness."""
+
+    def test_150_distinct_under_2_seconds_with_dup_found(self) -> None:
+        def _body(i: int) -> str:
+            return f"lesson {i}: " + " ".join(f"y{i}{c}{i}" for c in "abcdef")
+
+        for i in range(150):
+            self.store.add_lesson(f"S{i}", _body(i))
+        self.store.add_lesson("S50-dup", _body(50))
+        start = time.perf_counter()
+        dups = self.reviewer.find_duplicates(0.7)
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 2.0, f"smoke find_duplicates took {elapsed:.2f}s")
+        pairs = {(d["lesson1"], d["lesson2"]) for d in dups}
+        self.assertIn(("S50", "S50-dup"), pairs)
+
 
 if __name__ == "__main__":
     unittest.main()
