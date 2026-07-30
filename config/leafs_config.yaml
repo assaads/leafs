@@ -28,3 +28,10 @@ cli:
   default_lesson_type: KNOWLEDGE
   default_confidence: MEDIUM
   max_search_results: 20
+
+# Retrieval (temporal hybrid memory)
+retrieval:
+  mode: hybrid            # hybrid | temporal | layered
+  max_lines: 96           # READING budget (~8k tokens). Retune freely; no recompute.
+  entry_chars: 280        # per-memory/summary byte cap
+  # NOTE: storage is unbounded and append-only. There is no storage cap by design.

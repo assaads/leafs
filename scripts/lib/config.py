@@ -51,6 +51,10 @@ CONFIG_DEFAULTS = {
     "retrieval_max_chars": 8000,
     "retrieval_mode": "hybrid",  # hybrid | temporal | layered | simple
     "retrieval_max_lines": 96,  # constant reading budget (~8k tokens)
+    "retrieval_entry_chars": 280,   # per-memory/summary byte cap (matches journal SUMMARY_CHARS)
+    # retrieval_max_chars is DEPRECATED (conflated reading+storage). The temporal
+    # path uses retrieval_max_lines (reading) + retrieval_entry_chars (per-entry);
+    # storage is unbounded + append-only by design.
 
     # NEW: Secret redaction
     "secret_redaction_enabled": True,

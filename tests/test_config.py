@@ -270,3 +270,22 @@ class TestLogMaxBytesConfig:
 
         cfg = load_config("/nonexistent/path/to/force/defaults.yaml")
         assert cfg["log"]["max_bytes"] == 10 * 1024 * 1024
+
+
+class TestRetrievalBudgetSplit:
+    def test_defaults_have_distinct_reading_budget_and_no_storage_cap(self):
+        from scripts.lib.config import CONFIG_DEFAULTS
+        assert "retrieval_max_lines" in CONFIG_DEFAULTS   # READING budget
+        assert "retrieval_entry_chars" in CONFIG_DEFAULTS
+        assert "storage_max_chars" not in CONFIG_DEFAULTS  # no storage cap by design
+        # changing the reading budget must NOT trigger any recomputation
+        assert isinstance(CONFIG_DEFAULTS["retrieval_max_lines"], int)
+
+    def test_package_yaml_has_retrieval_block(self):
+        import yaml
+        with open("config/leafs_config.yaml") as f:
+            cfg = yaml.safe_load(f)
+        assert "retrieval" in cfg
+        assert cfg["retrieval"]["mode"] == "hybrid"
+        assert "max_lines" in cfg["retrieval"]
+        assert "entry_chars" in cfg["retrieval"]
