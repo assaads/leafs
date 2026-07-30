@@ -84,67 +84,40 @@ class LessonReviewer:
     def find_duplicates(self, similarity_threshold: float = 0.7) -> list[dict]:
         """Return lesson pairs whose average (title+content) ratio meets threshold.
 
-        Comparison is case-insensitive (both sides lowered).  ``similarity``
-        is returned as a percentage in ``[0, 100]`` rounded to 1 decimal;
-        ``similarity_threshold`` is a fraction in ``[0, 1]``.  Compares all
-        ``n`` choose 2 pairs.  ``lesson1``/``lesson2`` are the lesson titles.
+        Comparison is case-insensitive. ``similarity`` is a percentage in
+        ``[0, 100]`` rounded to 1 decimal; ``similarity_threshold`` is a
+        fraction in ``[0, 1]``. ``lesson1``/``lesson2`` are the lesson titles.
 
-        Performance: a cheap length-bound pre-filter skips any pair whose
-        *proven upper bound* on the averaged ratio is below ``similarity_threshold``,
-        avoiding the expensive ``SequenceMatcher.ratio()`` call for pairs that
-        cannot possibly qualify (spec perf line 566: <5s for 1000 lessons).
-        The bound is a mathematical maximum, so this never drops a true
-        duplicate -- pairs that survive the filter are scored identically to
-        before (byte-for-byte results unchanged).
+        Performance (deferred-work #4): a MinHash+LSH pass over
+        ``leafs.lsh`` generates candidate pairs cheaply (near-linear); only
+        candidates are confirmed with the exact ``difflib`` ratio. Confirmed
+        results are byte-identical to the previous all-pairs scan; LSH only
+        prunes the search space, so results are a subset (see assumption
+        [t4-probabilistic]). Output order is (i, j) lexicographic, matching the
+        prior nested-loop order.
         """
+        from leafs.lsh import candidate_pairs, minhash_signature
+
         lessons = self.store.get_all_lessons()
-        # Pre-compute lowercased title/content once -- used by the cheap
-        # length-bound pre-filter (the actual ratio is still computed by
-        # _pair_similarity on the same lowercased strings).
-        lowered_titles = [lk.title.lower() for lk in lessons]
-        lowered_contents = [lk.content.lower() for lk in lessons]
+        if len(lessons) < 2:
+            return []
+        signatures = [
+            minhash_signature(f"{lk.title} {lk.content}") for lk in lessons
+        ]
+        cands = candidate_pairs(signatures)
         results: list[dict] = []
-        for i in range(len(lessons)):
-            for j in range(i + 1, len(lessons)):
-                a, b = lessons[i], lessons[j]
-                # Cheap pre-filter: the mean ratio cannot exceed the mean of
-                # the per-component upper bounds.  Skip pairs that provably
-                # can't reach the threshold.  Never drops a true duplicate.
-                title_ub = self._ratio_upper_bound(
-                    lowered_titles[i], lowered_titles[j]
+        for i, j in sorted(cands):
+            a, b = lessons[i], lessons[j]
+            ratio = self._pair_similarity(a, b)
+            if ratio >= similarity_threshold:
+                results.append(
+                    {
+                        "lesson1": a.title,
+                        "lesson2": b.title,
+                        "similarity": round(ratio * 100, 1),
+                    }
                 )
-                content_ub = self._ratio_upper_bound(
-                    lowered_contents[i], lowered_contents[j]
-                )
-                if (title_ub + content_ub) / 2 < similarity_threshold:
-                    continue
-                ratio = self._pair_similarity(a, b)
-                if ratio >= similarity_threshold:
-                    results.append(
-                        {
-                            "lesson1": a.title,
-                            "lesson2": b.title,
-                            "similarity": round(ratio * 100, 1),
-                        }
-                    )
         return results
-
-    @staticmethod
-    def _ratio_upper_bound(s1: str, s2: str) -> float:
-        """Proven upper bound on ``difflib.SequenceMatcher(None, s1, s2).ratio()``.
-
-        ``ratio() == 2*M / (len(s1) + len(s2))`` where ``M`` is the total
-        matched-character count and ``M <= min(len(s1), len(s2))``.  Hence for
-        non-empty unequal-length strings ``ratio() <= 2*min/(sum)``.  Both
-        empty -> ratio 1.0; exactly one empty -> ratio 0.0.  This is a true
-        upper limit, so comparing it against a threshold is a safe filter.
-        """
-        la, lb = len(s1), len(s2)
-        if la == 0 and lb == 0:
-            return 1.0
-        if la == 0 or lb == 0:
-            return 0.0
-        return (2.0 * min(la, lb)) / (la + lb)
 
     @staticmethod
     def _pair_similarity(a: Lesson, b: Lesson) -> float:
