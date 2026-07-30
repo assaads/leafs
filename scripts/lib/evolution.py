@@ -179,10 +179,14 @@ def propose_promotions(tier_dir, min_confidence=0.9, min_sessions=5, now=None):
     return proposals
 
 
-def propose_merges(tier_dir, threshold=0.8, now=None):
+def propose_merges(tier_dir, threshold=0.8, now=None, model_fn=None):
     """Propose merging near-duplicate entries with overlapping tags.
 
     Pairwise find_similar within each tag file at `threshold`. Returns proposals.
+    When ``model_fn(rule_a, rule_b) -> str`` is supplied, a flagged pair is
+    actually merged (``merged_rule`` is set on the proposal); when ``None``,
+    today's flag-only behavior is preserved. A model exception falls back to
+    ``merged_rule=None`` so no API/model error is fatal.
     """
     from scripts.lib.storage import find_similar
     today = now or datetime.utcnow().strftime("%Y-%m-%d")
@@ -215,16 +219,23 @@ def propose_merges(tier_dir, threshold=0.8, now=None):
             if pair in seen_pairs:
                 continue
             seen_pairs.add(pair)
-            proposals.append({
+            text_a = a.get("rule", "")
+            text_b = b.get("rule", "")
+            proposal = {
                 "type": "merge",
                 "ids": list(pair),
                 "reason": f"similarity {score:.2f} >= {threshold}, overlapping tags "
                           f"{sorted(tags_a & tags_b)}",
-                "proposal": {"action": "merge",
-                             "rule": a.get("rule", "")},
+                "proposal": {"action": "merge", "rule": text_a},
                 "severity": "info",
                 "created": today,
-            })
+            }
+            if model_fn is not None:
+                try:
+                    proposal["merged_rule"] = model_fn(text_a, text_b)
+                except Exception:
+                    proposal["merged_rule"] = None  # model failed -> keep flag-only
+            proposals.append(proposal)
     return proposals
 
 

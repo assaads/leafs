@@ -288,3 +288,37 @@ class TestRunEvolution:
         monkeypatch.setattr(ev, "propose_patterns", spy)
         ev.run_evolution(tier, config={"evolve_pattern_min": 7})
         assert captured.get("min_count") == 7
+
+
+class TestExternalizedMerge:
+    def test_model_fn_actually_merges_a_flagged_pair(self, tmp_path):
+        from scripts.lib.evolution import propose_merges
+        tier = _tier(str(tmp_path))
+        # Two near-duplicate learnings (overlapping rule text + shared tag) that
+        # the flagger pairs via find_similar at threshold 0.5.
+        with open(os.path.join(tier, "docker.yaml"), "w") as f:
+            json.dump({"tag": "docker", "learnings": [
+                {"id": "L1", "rule": "Always pin the image tag", "tags": ["docker"]},
+                {"id": "L2", "rule": "Always pin the container image tag", "tags": ["docker"]},
+            ]}, f)
+
+        def fake_model(rule_a, rule_b):
+            return "Always pin the image tag for containers"
+
+        result = propose_merges(tier, threshold=0.5, model_fn=fake_model)
+        merged = [r for r in result if r.get("merged_rule")]
+        assert merged, "model_fn should produce an actual merged rule"
+        assert "image tag" in merged[0]["merged_rule"]
+
+    def test_model_fn_none_preserves_flag_only_behavior(self, tmp_path):
+        from scripts.lib.evolution import propose_merges
+        tier = _tier(str(tmp_path))
+        with open(os.path.join(tier, "docker.yaml"), "w") as f:
+            json.dump({"tag": "docker", "learnings": [
+                {"id": "L1", "rule": "Always pin the image tag", "tags": ["docker"]},
+                {"id": "L2", "rule": "Always pin the container image tag", "tags": ["docker"]},
+            ]}, f)
+        # No model_fn -> today's flag-only behavior (no merged_rule key at all).
+        result = propose_merges(tier, threshold=0.5)
+        assert result, "flag-only path still flags the pair"
+        assert all("merged_rule" not in r for r in result)

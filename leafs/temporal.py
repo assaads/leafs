@@ -21,6 +21,10 @@ from leafs.journal import MemoryJournal
 
 __all__ = ["TemporalRetriever", "default_score", "leafs_score", "DEFAULT_BUDGET"]
 
+# The summary compressor is injectable via MemoryJournal.build_summary(lo, hi,
+# compressor). Tests pass a fake; production passes the agent's nap line. The
+# tool owns structure (cover/journal); the model owns semantics (the summary).
+
 DEFAULT_BUDGET = 96
 
 
