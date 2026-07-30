@@ -55,6 +55,7 @@ def _temporal_context(config, active_domains):
         from leafs.temporal import DEFAULT_BUDGET
 
         fs = leaFS()
+        fs.sync_from_learnings()  # incremental; no duplication, picks up new lessons
         return fs.temporal_context(
             budget=config.get("retrieval_max_lines", DEFAULT_BUDGET),
             active_domains=active_domains,

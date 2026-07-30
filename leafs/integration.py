@@ -205,6 +205,16 @@ class leaFS:
         retriever = TemporalRetriever(self.journal, budget=budget)
         return retriever.context(active_domains=active_domains)
 
+    def sync_from_learnings(self) -> int:
+        """Incrementally append new lessons (created after the journal's last
+        record) without duplicating. Fixes the Tier-1 caveat where each
+        ``temporal_context`` call would either miss new lessons (no reseed) or
+        duplicate (naive reseed)."""
+        if self.journal is None:
+            self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
+        since = self.journal.last_created_at()
+        return self.journal.seed_from_lessons(self.store.get_all_lessons(), since=since)
+
     def recall(self, query: str, cap: int = 96,
                active_domains: Optional[list] = None) -> list[dict]:
         """On-demand search over the temporal journal (seeds it first if empty)."""

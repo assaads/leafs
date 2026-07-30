@@ -1374,5 +1374,25 @@ class TestTemporalFacade(unittest.TestCase):
         self.assertEqual(ctx.count("new lesson"), 1)
 
 
+class TestIncrementalSync(unittest.TestCase):
+    def test_second_seed_only_appends_new_lessons(self):
+        import tempfile
+        from leafs.integration import leaFS
+        from leafs.journal import MemoryJournal
+        store = tempfile.mkdtemp(prefix="sync-"); log = tempfile.mkdtemp(prefix="synclog-")
+        fs = leaFS(store, log)
+        fs.learn("first", "body", created_at="2026-01-01")
+        fs.temporal_context()                       # first seed -> 1 line
+        n1 = len(MemoryJournal(store + "/journal"))
+        fs.learn("second", "body", created_at="2026-06-01")
+        fs.sync_from_learnings()                    # incremental: only "second"
+        n2 = len(MemoryJournal(store + "/journal"))
+        self.assertEqual(n2, 2)                     # not a re-seed (would stay 1 without sync)
+        ctx = fs.temporal_context()
+        self.assertIn("second", ctx)
+        self.assertIn("first", ctx)                 # both present, no duplication
+        self.assertEqual(ctx.count("first"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -79,8 +79,14 @@ class MemoryJournal:
 
     # ---- append / read -------------------------------------------------
 
-    def append(self, text: str, tags: Optional[list] = None) -> int:
-        """Append one memory; return its 0-based index. O(1). Never rewrites."""
+    def append(self, text: str, tags: Optional[list] = None,
+               ts: Optional[str] = None) -> int:
+        """Append one memory; return its 0-based index. O(1). Never rewrites.
+
+        ``ts`` defaults to now (wall-clock). ``seed_from_lessons`` passes the
+        lesson's ``created_at`` so the journal's high-water timestamp and the
+        lesson-store clock stay the same (incremental sync compares them).
+        """
         text = " ".join(str(text).split())[:SUMMARY_CHARS]
         # Count + write happen UNDER the lock as one atomic section. Counting
         # before acquiring the lock was a TOCTOU race: two threads could both
@@ -88,7 +94,7 @@ class MemoryJournal:
         # index ``i`` (breaking "line number IS identity").
         with self._lock:
             i = self._count_lines()
-            record = {"i": i, "ts": _now(), "text": text, "tags": list(tags or [])}
+            record = {"i": i, "ts": ts or _now(), "text": text, "tags": list(tags or [])}
             # "a" mode -- the log only ever grows; never opened for write/truncate.
             with open(self.log_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -184,23 +190,43 @@ class MemoryJournal:
 
     # ---- migration from a LessonStore ----------------------------------
 
-    def seed_from_lessons(self, lessons) -> int:
-        """Append lesson titles oldest-first; return the count added.
+    def seed_from_lessons(self, lessons, since: Optional[str] = None) -> int:
+        """Append lesson titles not already present, oldest-first. ``since`` (an
+        ISO ``created_at``) skips lessons at or before it (incremental sync).
+        Returns the count appended.
 
         Order is by ``lesson.metadata.created_at`` so a high index means most
         recent -- what ``cover`` treats as the present. Tags migrate from
-        ``lesson.metadata.tags``. Callers seed into a fresh journal (or track
-        the offset); incremental sync is a Tier 3 concern.
+        ``lesson.metadata.tags``. The lesson's ``created_at`` is stamped as the
+        record's ``ts`` so :meth:`last_created_at` and ``since`` share one clock.
         """
         ordered = sorted(
             lessons, key=lambda l: getattr(l.metadata, "created_at", "") or ""
         )
+        added = 0
         for lesson in ordered:
+            created = getattr(lesson.metadata, "created_at", "") or ""
+            if since is not None and created and created <= since:
+                continue
             self.append(
                 lesson.title,
                 tags=list(getattr(lesson.metadata, "tags", []) or []),
+                ts=created,
             )
-        return len(ordered)
+            added += 1
+        return added
+
+    def last_created_at(self) -> Optional[str]:
+        """High-water ``created_at`` of records in the log (max ``ts``), or None if empty.
+
+        Seeded records carry their lesson's ``created_at`` as ``ts``, so this is
+        the created-at high-water used by incremental sync (:meth:`seed_from_lessons`
+        ``since=``). Returns ``None`` for an empty journal (first-seed path).
+        """
+        records = self.read_all()
+        if not records:
+            return None
+        return max((r.get("ts", "") or "") for r in records)
 
     # ---- summary tree (dense prefix) -----------------------------------
 
