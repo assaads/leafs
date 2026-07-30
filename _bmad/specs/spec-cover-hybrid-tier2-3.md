@@ -89,8 +89,8 @@ fraud_notes: []
 - [x] T5 `leafs/journal.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: zoom(lo,hi); leaFS.zoom; CLI `zoom range` -- verify: `pytest tests/test_journal.py::TestZoom -q` exit 0 AND `pytest tests/test_journal.py -q` green -- tree descent
 - [x] T6 `tests/test_nap.py` -- test: nap_prompt mentions range/budget/command; apply_nap builds + clears buildable
 - [x] T6 `leafs/nap.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: nap_prompt/apply_nap; leaFS.nap/nap_queue; CLI `nap` + `nap-next` -- verify: `pytest tests/test_nap.py -q` exit 0 -- agent-driven compression
-- [ ] T7 `tests/test_temporal.py::TestSnapshotT` -- test: same T freezes output across append; part paginates
-- [ ] T7 `leafs/temporal.py` -- implement: context(active_domains,part=0,T=None,page_size=None) snapshotting effective length to T -- verify: `pytest tests/test_temporal.py::TestSnapshotT -q` exit 0 AND `pytest tests/test_temporal.py tests/test_integration.py -q` green -- pagination
+- [x] T7 `tests/test_temporal.py::TestSnapshotT` -- test: same T freezes output across append; part paginates
+- [x] T7 `leafs/temporal.py` -- implement: context(active_domains,part=0,T=None,page_size=None) snapshotting effective length to T -- verify: `pytest tests/test_temporal.py::TestSnapshotT -q` exit 0 AND `pytest tests/test_temporal.py tests/test_integration.py -q` green -- pagination
 - [ ] T8 `tests/test_config.py::TestRetrievalBudgetSplit` -- test: distinct reading budget + entry_chars; no storage cap; yaml retrieval block
 - [ ] T8 `scripts/lib/config.py` + `config/leafs_config.yaml` -- implement: retrieval_entry_chars in CONFIG_DEFAULTS; retrieval: block (mode/max_lines/entry_chars) in YAML. **pytest-style test (plain assert, no unittest)** -- verify: `pytest tests/test_config.py::TestRetrievalBudgetSplit -q` exit 0 AND `pytest tests/test_config.py tests/test_retrieval_mode.py -q` green -- budget split
 - [ ] T9 `tests/test_evolution.py::TestExternalizedMerge` -- test: model_fn merges a flagged pair; None preserves flag-only

@@ -110,5 +110,37 @@ class TestLeafsScore(unittest.TestCase):
         self.assertGreater(s_recent, leafs_score(old))  # recent beats old even without active_domains
 
 
+class TestSnapshotT(unittest.TestCase):
+    def setUp(self):
+        import tempfile, shutil
+        from leafs.journal import MemoryJournal
+        self.d = tempfile.mkdtemp(prefix="snap-")
+        self.j = MemoryJournal(self.d)
+        for i in range(40):
+            self.j.append(f"lesson {i}", tags=["backend"])
+        self._rmtree = lambda: shutil.rmtree(self.d, ignore_errors=True)
+
+    def tearDown(self):
+        self._rmtree()
+
+    def test_same_T_freezes_output_across_append(self):
+        from leafs.temporal import TemporalRetriever
+        r = TemporalRetriever(self.j, budget=16)
+        snap_T = len(self.j)
+        page_before = r.context(part=0, T=snap_T, page_size=16)
+        self.j.append("late arrival")  # concurrent append
+        page_after = r.context(part=0, T=snap_T, page_size=16)
+        self.assertEqual(page_before, page_after)  # T froze the snapshot
+        # without T, the output would change (the append is now visible)
+        self.assertNotEqual(page_after, r.context(part=0, page_size=16))
+
+    def test_part_paginates(self):
+        from leafs.temporal import TemporalRetriever
+        r = TemporalRetriever(self.j, budget=16)
+        p0 = r.context(part=0, page_size=16)
+        p1 = r.context(part=1, page_size=16)
+        self.assertNotEqual(p0, p1)
+
+
 if __name__ == "__main__":
     unittest.main()

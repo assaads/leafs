@@ -84,20 +84,30 @@ class TemporalRetriever:
         self.budget = budget
         self.score = score or leafs_score
 
-    def context(self, active_domains: Optional[list] = None) -> str:
-        """Return <= ``budget`` lines: the hybrid constant-size context.
+    def context(self, active_domains: Optional[list] = None,
+                part: int = 0, T: Optional[int] = None,
+                page_size: Optional[int] = None) -> str:
+        """Return <= ``page_size`` lines for page ``part``, as-of snapshot ``T``.
 
-        Each block renders as one line. Size-1 blocks render the raw memory;
-        larger blocks render their built summary if present, else the
-        highest-scoring member (the would-be summary head) marked as a draft.
+        ``T`` freezes the effective log length so a concurrent append cannot
+        shift block boundaries between calls with the same ``T``. Without ``T``,
+        the live length is used. Each block renders as one line (size-1 = raw
+        memory; larger = built summary, else the highest-scoring draft head).
         """
-        t = len(self.j)
-        if t == 0:
+        snapshot_T = T if T is not None else len(self.j)
+        if snapshot_T == 0:
             return ""
-        memories = self.j.read_all()  # O(T) single pass
+        page = page_size or self.budget
+        blocks = cover(snapshot_T, self.budget)
+        start = part * page
+        page_blocks = blocks[start:start + page]
+        members_by_block = {
+            (lo, hi): [self.j.read(i) for i in range(lo, min(hi, snapshot_T))]
+            for lo, hi in page_blocks
+        }
         lines: list[str] = []
-        for lo, hi in cover(t, self.budget):
-            members = memories[lo:min(hi, t)]
+        for lo, hi in page_blocks:
+            members = members_by_block[(lo, hi)]
             if len(members) == 1:
                 lines.append(_render(members[0], lo))
             else:
