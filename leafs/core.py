@@ -36,6 +36,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
+try:  # POSIX-only; non-POSIX (Windows) degrades to lock-free atomic replace.
+    import fcntl
+except ImportError:
+    fcntl = None
+
 from leafs.metadata import LessonMetadata, Status
 
 __all__ = ["Lesson", "LessonStore"]
@@ -247,6 +252,9 @@ class LessonStore:
         # >0 means we are inside one or more transaction() blocks; _save_lessons
         # is deferred until the outermost exits. See deferred-work #2.
         self._batch_depth: int = 0
+        # Advisory lock for serializing concurrent writers (deferred-work #3).
+        # Set before _load_lessons so the shared read-lock path can use it.
+        self._lockfile: Path = self.store_path / ".leafs.lock"
         self._load_lessons()
 
     # ---- persistence ---------------------------------------------------
@@ -261,7 +269,7 @@ class LessonStore:
         """
         if not self.lessons_file.exists():
             return
-        text = self.lessons_file.read_text()
+        text = self._read_locked()
         lines = text.split("\n")
         # Drop the leading ``_Last updated:`` header line if present.
         start = 1 if (lines and lines[0].startswith(_LAST_UPDATED_PREFIX)) else 0
@@ -278,6 +286,17 @@ class LessonStore:
             # dict assignment dedupes: last definition of a title wins.
             self._lessons[lesson.title] = lesson
 
+    def _read_locked(self) -> str:
+        """Read LESSONS.md under a shared lock (POSIX) or plain read."""
+        if fcntl is None:
+            return self.lessons_file.read_text()
+        with open(self._lockfile, "w") as lockfh:
+            fcntl.flock(lockfh, fcntl.LOCK_SH)
+            try:
+                return self.lessons_file.read_text()
+            finally:
+                fcntl.flock(lockfh, fcntl.LOCK_UN)
+
     def _save_lessons(self) -> None:
         """Persist lessons, unless a transaction() is deferring writes."""
         if self._batch_depth > 0:
@@ -285,10 +304,14 @@ class LessonStore:
         self._flush_to_disk()
 
     def _flush_to_disk(self) -> None:
-        """Write all lessons to LESSONS.md with a fresh ``_Last updated`` header.
+        """Write all lessons atomically under an exclusive advisory lock.
 
-        Atomic: write to a sibling ``.tmp`` then ``os.replace`` so a reader
-        never observes a partial file. (Concurrency hardening in T3.)
+        ``fcntl.flock`` (LOCK_EX) on ``.leafs.lock`` serializes overlapping
+        writers so two CLIs cannot interleave a half-replaced file. The write
+        itself is temp-file + ``os.replace`` (atomic even without the lock).
+        On non-POSIX platforms ``fcntl`` is unavailable and we degrade to the
+        atomic-replace-only path (no serialization). See deferred-work #3 and
+        assumption [t3-lock-semantics].
         """
         timestamp = datetime.datetime.now().isoformat()
         header = f"_Last updated: {timestamp}_"
@@ -298,8 +321,21 @@ class LessonStore:
         else:
             text = header + "\n"
         tmp = self.lessons_file.with_name(self.lessons_file.name + ".tmp")
-        tmp.write_text(text)
-        os.replace(tmp, self.lessons_file)
+        if fcntl is not None:
+            with open(self._lockfile, "w") as lockfh:
+                fcntl.flock(lockfh, fcntl.LOCK_EX)
+                try:
+                    # Write the temp file INSIDE the lock: two concurrent
+                    # flushes share the .tmp path, so the second writer must
+                    # recreate it after the first's os.replace consumed it
+                    # (otherwise os.replace raises FileNotFoundError).
+                    tmp.write_text(text)
+                    os.replace(tmp, self.lessons_file)
+                finally:
+                    fcntl.flock(lockfh, fcntl.LOCK_UN)
+        else:
+            tmp.write_text(text)
+            os.replace(tmp, self.lessons_file)
 
     @contextmanager
     def transaction(self):
