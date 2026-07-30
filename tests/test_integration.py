@@ -1282,5 +1282,97 @@ class TestMaxBytesWiring(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# Phase 9 -- Temporal hybrid context on the leaFS facade
+# ---------------------------------------------------------------------------
+
+
+class TestTemporalFacade(unittest.TestCase):
+    """leaFS.temporal_context(): constant-size hybrid context via the facade.
+
+    Store path is isolated to a tempdir (NOT ./leafs-data) so CWD is never
+    polluted -- mirrors the file's existing isolation pattern.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="leafs-temporal-facade-")
+        self.store_dir = f"{self.tmp}/store"
+        self.log_dir = f"{self.tmp}/logs"
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _fs(self):
+        from leafs.integration import leaFS
+
+        return leaFS(self.store_dir, self.log_dir)
+
+    def test_temporal_context_constant_size(self):
+        fs = self._fs()
+        for i in range(50):
+            fs.learn(f"lesson {i}", "body", tags=["backend"])
+        ctx = fs.temporal_context(budget=96, active_domains=["backend"])
+        self.assertIsInstance(ctx, str)
+        self.assertLessEqual(len(ctx.splitlines()), 96)
+
+    def test_temporal_context_empty_store_returns_empty_string(self):
+        fs = self._fs()
+        self.assertEqual(fs.temporal_context(budget=96), "")
+
+    def test_temporal_context_reseed_picks_up_new_lessons(self):
+        fs = self._fs()
+        self.assertEqual(fs.temporal_context(budget=96), "")  # empty seed
+        fs.learn("new lesson", "body", tags=["backend"])
+        # journal was already (empty-)seeded on first call; reseed forces sync
+        ctx = fs.temporal_context(budget=96, reseed=True)
+        self.assertIn("new lesson", ctx)
+
+    def test_two_instances_over_same_store_do_not_duplicate_journal(self):
+        # F3: each leaFS() instance lazily builds its own in-memory journal
+        # object, but they share one on-disk journal dir. The normal path must
+        # seed ONLY when the on-disk journal is empty -- a second instance must
+        # not re-append every lesson (which would duplicate the whole journal
+        # and render each lesson multiple times).
+        fs1 = self._fs()
+        fs1.learn("alpha lesson", "body", tags=["backend"])
+        fs1.learn("beta lesson", "body", tags=["frontend"])
+        ctx1 = fs1.temporal_context(budget=96)
+        self.assertEqual(len(fs1.get_all_lessons()), 2)
+
+        # A second facade over the SAME persistent store/log paths.
+        fs2 = self._fs()
+        ctx2 = fs2.temporal_context(budget=96)
+        # the journal must not have grown (no duplication across instances)
+        journal_log = f"{self.store_dir}/journal/LOG.jsonl"
+        with open(journal_log) as fh:
+            line_count = sum(1 for _ in fh)
+        self.assertEqual(line_count, 2)  # one line per distinct lesson
+        # each lesson appears exactly once in the rendered context
+        self.assertEqual(ctx2.count("alpha lesson"), 1)
+        self.assertEqual(ctx2.count("beta lesson"), 1)
+        # same set of lessons surfaced by both instances
+        self.assertIn("alpha lesson", ctx2)
+        self.assertIn("beta lesson", ctx2)
+
+    def test_reseed_after_new_learn_no_duplication(self):
+        # F3: reseed=True is an explicit re-sync -- it must WIPE the journal
+        # and rebuild from the store, so a newly-learned lesson appears and the
+        # old lessons are NOT duplicated (reseed must not append onto stale
+        # records).
+        fs = self._fs()
+        fs.learn("old lesson", "body", tags=["backend"])
+        fs.temporal_context(budget=96)  # seeds the journal once
+        fs.learn("new lesson", "body", tags=["backend"])
+        ctx = fs.temporal_context(budget=96, reseed=True)
+        journal_log = f"{self.store_dir}/journal/LOG.jsonl"
+        with open(journal_log) as fh:
+            line_count = sum(1 for _ in fh)
+        # exactly the two distinct lessons, no duplication from the reseed
+        self.assertEqual(line_count, 2)
+        self.assertIn("new lesson", ctx)
+        self.assertEqual(ctx.count("old lesson"), 1)
+        self.assertEqual(ctx.count("new lesson"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

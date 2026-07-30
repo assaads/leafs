@@ -8,8 +8,11 @@ submodules.
 """
 
 from leafs.core import Lesson, LessonStore
+from leafs.cover import cover, hybrid_view, view
 from leafs.integration import leaFS
+from leafs.journal import MemoryJournal
 from leafs.metadata import Confidence, LessonMetadata, LessonType, Status
+from leafs.temporal import TemporalRetriever
 
 __version__ = "0.1.0"
 
@@ -22,4 +25,10 @@ __all__ = [
     "Confidence",
     "Status",
     "LessonType",
+    # Temporal-cover public API (Tier 1).
+    "cover",
+    "view",
+    "hybrid_view",
+    "MemoryJournal",
+    "TemporalRetriever",
 ]

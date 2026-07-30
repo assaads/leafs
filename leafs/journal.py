@@ -1,0 +1,279 @@
+"""MemoryJournal -- append-only JSONL memory log + dense-prefix summary tree.
+
+The temporal backbone for the (C) Hybrid retrieval design. Append-only kills
+the rewrite-on-every-mutation write amplification, the last-writer-wins race,
+and the duplicate-header corruption class that plague rewrite-in-place stores
+(see docs/specs/deferred-work.md #2, #3).
+
+Line number IS identity: memory ``i`` is line ``i`` of LOG.jsonl, so append is
+O(1) and positional read is a single line seek -- no index file to keep in
+sync. The summary tree lives in ``TREE/<size>`` as a *dense prefix* (OptMem
+invariant): ``TREE/<s>`` always holds blocks ``0..k-1`` with no gaps, so
+``file_len // record_len`` is exactly "how far this level got" -- ``level_count``
+is one ``stat``, never a scan.
+
+``pending()`` lists unbuilt blocks whose two halves already exist (raw memories
+for size-2 blocks; built child summaries for larger blocks). With nothing
+built, that is exactly the set of leaf (size-2) blocks -- the buildable
+backlog. Higher levels appear only once their children are built, so the tree
+fills bottom-up.
+
+Stdlib-only. The summary compressor is injected so the agent (``nap``, Tier 2)
+can supply real LLM compression; tests use a fake compressor.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Optional
+
+__all__ = ["MemoryJournal"]
+
+_LOG_NAME = "LOG.jsonl"
+_TREE_DIR = "TREE"
+SUMMARY_CHARS = 280          # one summary line, OptMem-style budget
+# Fixed-width record measured in BYTES (not chars): "#<lo>-<hi-1> <summary>"
+# UTF-8 encoded then padded/truncated to exactly this many bytes, so
+# ``file_size // _SUMMARY_REC`` is exactly the built-block count (dense prefix)
+# and ``seek(idx * _SUMMARY_REC)`` always lands on a record boundary. The old
+# char-count width drifted once a record held multibyte UTF-8 or once the
+# implicit "\n" delimiter made each on-disk record 1 byte wider than the math
+# assumed (>=312 records -> off-by-one in level_count, misaligned seeks).
+_SUMMARY_REC = SUMMARY_CHARS + 32
+
+
+def _encode_fixed_record(text: str) -> bytes:
+    """Encode ``text`` to exactly ``_SUMMARY_REC`` bytes (UTF-8, safe pad).
+
+    Pads short records with ASCII spaces (0x20). Truncates over-long records
+    WITHOUT splitting a multibyte UTF-8 sequence: walks back past any trailing
+    continuation byte (0x80-0xBF) to a leading byte, so the result is always
+    valid UTF-8. There is no separate newline delimiter -- the padding IS the
+    delimiter, so every on-disk record is exactly ``_SUMMARY_REC`` bytes.
+    """
+    b = text.encode("utf-8")
+    if len(b) > _SUMMARY_REC:
+        b = b[:_SUMMARY_REC]
+        # Drop trailing UTF-8 continuation bytes (10xxxxxx) so we never cut a
+        # code point in half; those bytes cannot start a character.
+        while b and (b[-1] & 0xC0) == 0x80:
+            b = b[:-1]
+    return b.ljust(_SUMMARY_REC, b" ")
+
+
+class MemoryJournal:
+    """Append-only memory log + rebuildable dense-prefix summary tree."""
+
+    def __init__(self, store_path: str) -> None:
+        self.dir = Path(store_path)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / _TREE_DIR).mkdir(exist_ok=True)
+        self.log_path = self.dir / _LOG_NAME
+        self._lock = threading.Lock()
+        # Touch the log so reads of an empty journal are well-defined.
+        self.log_path.touch(exist_ok=True)
+
+    # ---- append / read -------------------------------------------------
+
+    def append(self, text: str, tags: Optional[list] = None) -> int:
+        """Append one memory; return its 0-based index. O(1). Never rewrites."""
+        text = " ".join(str(text).split())[:SUMMARY_CHARS]
+        # Count + write happen UNDER the lock as one atomic section. Counting
+        # before acquiring the lock was a TOCTOU race: two threads could both
+        # read the same line count and both stamp their record with the same
+        # index ``i`` (breaking "line number IS identity").
+        with self._lock:
+            i = self._count_lines()
+            record = {"i": i, "ts": _now(), "text": text, "tags": list(tags or [])}
+            # "a" mode -- the log only ever grows; never opened for write/truncate.
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return i
+
+    def read(self, i: int) -> dict:
+        """Return memory #i (positional). Raises IndexError if out of range."""
+        with open(self.log_path, "r", encoding="utf-8") as f:
+            # ``lineno`` is pre-bound so an EMPTY log raises IndexError (not
+            # UnboundLocalError) as documented -- the for-loop never executes
+            # on an empty file, so ``lineno`` would otherwise be undefined.
+            lineno = -1
+            for lineno, line in enumerate(f):
+                if lineno == i:
+                    return json.loads(line)
+        raise IndexError(f"memory #{i} out of range (log has {lineno + 1} lines)")
+
+    def read_all(self) -> list[dict]:
+        """Return every memory as a list, in index order. O(T), one pass.
+
+        Used by the temporal retriever so context rendering is O(T) rather
+        than the O(T**2) of one ``read`` per member.
+        """
+        out: list[dict] = []
+        if not self.log_path.exists():
+            return out
+        with open(self.log_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    out.append(json.loads(line))
+        return out
+
+    def __len__(self) -> int:
+        return self._count_lines()
+
+    def _count_lines(self) -> int:
+        """Number of memories = number of log lines."""
+        if not self.log_path.exists():
+            return 0
+        with open(self.log_path, "r", encoding="utf-8") as f:
+            return sum(1 for _ in f)
+
+    def reset(self) -> None:
+        """Wipe the on-disk log + summary tree for a fresh re-seed.
+
+        Removes LOG.jsonl and every file under TREE/ (the dense-prefix levels)
+        but keeps the directories so subsequent appends/builds stay valid. Used
+        by an explicit re-sync (``leaFS.temporal_context(reseed=True)``):
+        appending onto stale records would duplicate every lesson, so a reseed
+        must start from an empty journal.
+        """
+        if self.log_path.exists():
+            self.log_path.unlink()
+        tree_dir = self.dir / _TREE_DIR
+        if tree_dir.exists():
+            for entry in tree_dir.iterdir():
+                if entry.is_file():
+                    entry.unlink()
+        # Re-touch the log so reads of the now-empty journal are well-defined
+        # (mirrors __init__'s invariant).
+        self.log_path.touch(exist_ok=True)
+
+    # ---- migration from a LessonStore ----------------------------------
+
+    def seed_from_lessons(self, lessons) -> int:
+        """Append lesson titles oldest-first; return the count added.
+
+        Order is by ``lesson.metadata.created_at`` so a high index means most
+        recent -- what ``cover`` treats as the present. Tags migrate from
+        ``lesson.metadata.tags``. Callers seed into a fresh journal (or track
+        the offset); incremental sync is a Tier 3 concern.
+        """
+        ordered = sorted(
+            lessons, key=lambda l: getattr(l.metadata, "created_at", "") or ""
+        )
+        for lesson in ordered:
+            self.append(
+                lesson.title,
+                tags=list(getattr(lesson.metadata, "tags", []) or []),
+            )
+        return len(ordered)
+
+    # ---- summary tree (dense prefix) -----------------------------------
+
+    def _tree_path(self, size: int) -> Path:
+        return self.dir / _TREE_DIR / str(size)
+
+    def level_count(self, size: int) -> int:
+        """How many size-`size` blocks are built (the dense-prefix length)."""
+        p = self._tree_path(size)
+        if not p.exists():
+            return 0
+        return p.stat().st_size // _SUMMARY_REC
+
+    def get_summary(self, lo: int, hi: int) -> Optional[str]:
+        """Read the built summary text for [lo, hi), or None if not built.
+
+        Returns ONLY the summary text -- the leading ``#<lo>-<hi-1> `` storage
+        header is stripped. Callers (and ``TemporalRetriever``) prepend their
+        own range prefix; leaking the header rendered ``[#0-1] #0-1 text``
+        (range appeared twice). Reads BYTES (``seek``/``read`` in binary) so
+        the fixed-width math is byte-correct for multibyte UTF-8 summaries.
+        """
+        size = hi - lo
+        if size <= 0:
+            return None
+        idx = lo // size
+        if idx >= self.level_count(size):
+            return None
+        with open(self._tree_path(size), "rb") as f:
+            f.seek(idx * _SUMMARY_REC)
+            chunk = f.read(_SUMMARY_REC)
+        text = chunk.decode("utf-8").rstrip(" ")
+        if not text:
+            return None
+        header = f"#{lo}-{hi - 1} "
+        if text.startswith(header):
+            text = text[len(header):]
+        return text or None
+
+    def build_summary(self, lo: int, hi: int,
+                      compressor: Callable[[int, int, list[dict]], str]) -> str:
+        """Build the summary for aligned power-of-two block [lo, hi).
+
+        Enforces the dense-prefix + in-order rule: the block must be an aligned
+        power of two, and it must be the next unbuilt block at its level
+        (``lo // size == level_count(size)``). Size-2 blocks read their two raw
+        memories; larger blocks read their two built child summaries.
+        """
+        size = hi - lo
+        if size < 2 or (size & (size - 1)) != 0 or lo % size != 0:
+            raise ValueError(f"[{lo},{hi}) is not an aligned power-of-two block")
+        have = self.level_count(size)
+        expected_index = lo // size
+        if expected_index != have:
+            raise ValueError(
+                f"out-of-order build: [{lo},{hi}) is block #{expected_index} "
+                f"but level {size} is only built through #{have - 1}"
+            )
+        if size == 2:
+            children = [self.read(lo), self.read(lo + 1)]
+        else:
+            mid = (lo + hi) // 2
+            children = [
+                {"text": self.get_summary(lo, mid) or ""},
+                {"text": self.get_summary(mid, hi) or ""},
+            ]
+        summary = compressor(lo, hi, children)[:SUMMARY_CHARS]
+        # Fixed-BYTE-width record (no separate newline): the padding is the
+        # delimiter, so each on-disk record is exactly _SUMMARY_REC bytes and
+        # ``file_size // _SUMMARY_REC`` stays exact for multibyte UTF-8.
+        record = f"#{lo}-{hi - 1} {summary}"
+        data = _encode_fixed_record(record)
+        with self._lock:
+            with open(self._tree_path(size), "ab") as f:
+                f.write(data)
+        return summary
+
+    def pending(self) -> list[tuple[int, int]]:
+        """Unbuilt blocks whose two halves already exist, smallest first.
+
+        Size-2 blocks are ready when both raw memories exist; larger blocks are
+        ready when both child summaries are built. With nothing built this is
+        exactly the leaf (size-2) backlog; higher levels surface only as their
+        children get built, so the tree fills bottom-up.
+        """
+        T = len(self)
+        todo: list[tuple[int, int]] = []
+        size = 2
+        while size <= T:
+            have = self.level_count(size)
+            for k in range(have, T // size):
+                lo = k * size
+                hi = lo + size
+                if size == 2:
+                    # raw children exist iff the block fits inside the log
+                    todo.append((lo, hi))
+                else:
+                    mid = (lo + hi) // 2
+                    if (self.get_summary(lo, mid) is not None
+                            and self.get_summary(mid, hi) is not None):
+                        todo.append((lo, hi))
+            size *= 2
+        return todo
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()

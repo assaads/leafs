@@ -23,6 +23,7 @@ from lib.storage import (
     get_learnings_for_context,
     detect_tags,
 )
+from lib.config import load_config
 
 
 def _find_project_root():
@@ -40,6 +41,28 @@ def _find_project_root():
     return None
 
 
+def _temporal_context(config, active_domains):
+    """Build the (C) Hybrid temporal context for the SessionStart hook.
+
+    Never raises: any failure (missing package, empty/unreadable store, etc.)
+    returns ``""`` so ``main()``'s never-crash contract is preserved. Used when
+    ``retrieval_mode`` is ``hybrid`` or ``temporal``; reads the leaFS store
+    (``LEAFS_STORE_PATH`` or ``./leafs-data``), independent of the
+    ``lib.storage`` learnings dirs used by the layered path.
+    """
+    try:
+        from leafs.integration import leaFS
+        from leafs.temporal import DEFAULT_BUDGET
+
+        fs = leaFS()
+        return fs.temporal_context(
+            budget=config.get("retrieval_max_lines", DEFAULT_BUDGET),
+            active_domains=active_domains,
+        )
+    except Exception:
+        return ""
+
+
 def main():
     try:
         # 1. Read stdin JSON (may be empty)
@@ -54,11 +77,36 @@ def main():
         # 2. Extract prompt if present
         prompt = input_data.get("prompt", "") or ""
 
-        # 3. Ensure global learnings dir exists
+        # 3. Detect relevant tags from prompt (shared by both branches)
+        relevant_tags = None
+        if prompt:
+            relevant_tags = detect_tags(text=prompt)
+
+        # 4. Route by retrieval mode. hybrid/temporal emit a constant-size
+        # temporal context from the leaFS store under the SAME
+        # hookSpecificOutput.additionalContext JSON contract, then return.
+        # layered/simple fall through to the existing get_learnings_for_context
+        # path below. The hybrid branch is independent of the lib.storage
+        # learnings dirs, so it must run before the index-based early-return.
+        config = load_config()
+        mode = config.get("retrieval_mode", "hybrid")
+        if mode in ("hybrid", "temporal"):
+            ctx = _temporal_context(config, relevant_tags)
+            if ctx:
+                response = {
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": ctx,
+                    }
+                }
+                print(json.dumps(response))
+            return
+
+        # 5. Ensure global learnings dir exists
         g_dir = global_learnings_dir()
         ensure_dir(g_dir)
 
-        # 4. Ensure project learnings dir exists, seed index if missing
+        # 6. Ensure project learnings dir exists, seed index if missing
         project_root = _find_project_root()
         p_dir = project_learnings_dir(project_root) if project_root else None
         if project_root:
@@ -78,12 +126,7 @@ def main():
             # No learnings exist — output nothing
             return
 
-        # 5. Detect relevant tags from prompt
-        relevant_tags = None
-        if prompt:
-            relevant_tags = detect_tags(text=prompt)
-
-        # 6. Build output
+        # 7. Build output
         sections = []
         header = "LEAFS LEARNINGS INDEX"
 

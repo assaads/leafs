@@ -1,0 +1,102 @@
+"""Tests for ``leafs.temporal.TemporalRetriever`` -- the (C) Hybrid fusion.
+
+Strict TDD: written FIRST, drives the implementation.
+
+``cover()`` fixes HOW MUCH detail each age-band gets (a constant-size window
+whose resolution decays toward the past). The relevance scorer fixes WHICH
+memory heads each block's summary (most relevant first). The result is a
+constant-size context regardless of store size.
+"""
+
+import shutil
+import tempfile
+import unittest
+
+from leafs.journal import MemoryJournal
+from leafs.temporal import DEFAULT_BUDGET, TemporalRetriever, default_score
+
+
+class TestHybridContext(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="leafs-temporal-")
+        self.j = MemoryJournal(self.tmpdir)
+        for i in range(200):
+            self.j.append(
+                f"lesson {i}",
+                tags=["backend"] if i % 2 else ["frontend"],
+            )
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_context_is_constant_size_regardless_of_store(self):
+        r = TemporalRetriever(self.j, budget=96)
+        ctx = r.context(active_domains=["backend"])
+        # one line per block, <= budget
+        self.assertLessEqual(len(ctx.splitlines()), 96)
+
+    def test_relevance_ranks_within_block(self):
+        r = TemporalRetriever(self.j, budget=1)  # coarsen to few large blocks
+        ctx = r.context(active_domains=["backend"])
+        first = ctx.splitlines()[0]
+        # the summary head is the highest-scoring (backend) memory; its tag
+        # must be visible in the rendered line.
+        self.assertIn("backend", first.lower())
+
+    def test_bigger_store_same_budget(self):
+        for i in range(2000):
+            self.j.append(f"more {i}", tags=["backend"])
+        r = TemporalRetriever(self.j, budget=96)
+        self.assertLessEqual(
+            len(r.context(active_domains=["backend"]).splitlines()), 96
+        )
+
+    def test_empty_journal_returns_empty_string(self):
+        empty = MemoryJournal(tempfile.mkdtemp(prefix="leafs-temporal-empty-"))
+        r = TemporalRetriever(empty, budget=96)
+        self.assertEqual(r.context(active_domains=["backend"]), "")
+
+    def test_default_budget_is_96(self):
+        self.assertEqual(DEFAULT_BUDGET, 96)
+
+    def test_default_score_boosts_active_domain(self):
+        high = default_score({"tags": ["backend"]}, active_domains=["backend"])
+        low = default_score({"tags": ["frontend"]}, active_domains=["backend"])
+        self.assertGreater(high, low)
+
+    def test_hybrid_blocks_ranks_members_by_relevance(self):
+        r = TemporalRetriever(self.j, budget=96)
+        blocks = r.hybrid_blocks(active_domains=["backend"])
+        self.assertLessEqual(len(blocks), 96)
+        # in any multi-member block the first member is highest-scoring
+        for (lo, hi), members in blocks:
+            if len(members) > 1:
+                scores = [default_score(m, ["backend"]) for m in members]
+                self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_built_summary_renders_range_once_not_twice(self):
+        # F7: get_summary used to leak the "#<lo>-<hi-1>" storage header, so a
+        # built block rendered "[#0-1] #0-1 text" (range appeared twice). With
+        # the header stripped, the range prefix added by the retriever is the
+        # ONLY one in the rendered line.
+        import shutil
+        import tempfile
+
+        tmp = tempfile.mkdtemp(prefix="leafs-temporal-header-")
+        try:
+            j = MemoryJournal(tmp)
+            j.append("alpha", tags=["backend"])
+            j.append("beta", tags=["backend"])
+            j.build_summary(0, 2, compressor=lambda lo, hi, recs: "THE SUMMARY")
+            r = TemporalRetriever(j, budget=1)  # coarsen -> one size-2 block
+            ctx = r.context()
+            line = next(ln for ln in ctx.splitlines() if "THE SUMMARY" in ln)
+            # range token [#0-1] appears exactly once in the rendered line
+            self.assertEqual(line.count("[#0-1]"), 1)
+            self.assertEqual(line, "[#0-1] THE SUMMARY")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

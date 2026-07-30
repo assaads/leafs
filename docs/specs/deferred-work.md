@@ -53,3 +53,41 @@ acceptable for v0.1.0, listed here so nothing is silently shelved. Track for a f
   fixture. The <5s/1000 target is **aspirational**, not hard-gated (logged as a spec assumption).
 - **Suggested fix (deferred):** shingling + MinHash / LSH for near-duplicate detection (not a
   1-line change). Load/search/export metrics are all well under target (60ms / 0.6ms / 2.3ms).
+
+## 5. TemporalRetriever `default_score` is tag-only, not full `score_learning` (medium)
+
+- **What:** `leafs/temporal.py:default_score` ranks memories by tag-match only (+2.0 per
+  matching active domain), mirroring only a slice of `scripts/lib/retrieval.py:score_learning`.
+  Neither `leaFS.temporal_context` nor the SessionStart hook injects the real scorer, so shipped
+  hybrid-mode ranking ignores confidence, recurrence, and lesson_type. The score is injectable by
+  design (constructor param), so this is a wiring gap, not an architectural flaw. Surfaced by the
+  cover-hybrid-memory Tier-1 adversarial review (finding F9).
+- **Acceptable for:** Tier-1 foundation (constant-context retrieval works; tag relevance is a
+  reasonable default).
+- **Suggested fix (deferred):** thread the real `score_learning` (or a package-port of it) into
+  `TemporalRetriever` via the facade/hook so the relevance fusion is live.
+
+## 6. `MemoryJournal.pending()` children-ready semantics vs `cover.buildable_blocks` (medium)
+
+- **What:** `pending()` returns only blocks whose two halves already exist (children-ready), so
+  for an unbuilt tree it reports only size-2 leaf blocks and never size-4/8/… buildable blocks.
+  This diverges from `leafs.cover.buildable_blocks` (all buildable levels) and changed the meaning
+  the plan's work-spike test assumed (the Tier-1 test was weakened to a near-vacuous delta — F8).
+  Surfaced by the cover-hybrid-memory Tier-1 adversarial review (finding F10).
+- **Acceptable for:** Tier-1 (no `nap` consumer of `pending()` exists; the constant-context path
+  does not call `build_summary`/`pending`).
+- **Suggested fix (deferred):** when Tier-2 `nap` is built, decide the nap input contract —
+  `pending()` (strict bottom-up) vs `buildable_blocks` (all levels) — and re-align the work-spike
+  test to the chosen quantity.
+
+## 7. `MemoryJournal.read`/`read_all` no corrupt-line tolerance (low)
+
+- **What:** `read()`/`read_all()` do `json.loads(line)` with no per-line tolerance. A
+  truncated/corrupt JSONL line (e.g. a process killed mid-append) raises `JSONDecodeError` out of
+  `context()`. The hook's broad `try/except` masks it (returns ""), but the package
+  `temporal_context()` itself has no resilience and no test covers a corrupt last line. Surfaced by
+  the cover-hybrid-memory Tier-1 adversarial review (finding F11).
+- **Acceptable for:** Tier-1 (append-only greatly reduces the corruption surface; the hook never
+  crashes).
+- **Suggested fix (deferred):** skip unparseable trailing lines with a warning (or quarantine
+  them) when hardening the store for long-lived use.

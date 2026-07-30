@@ -31,8 +31,10 @@ import os
 from typing import Optional
 
 from leafs.core import Lesson, LessonStore
+from leafs.journal import MemoryJournal
 from leafs.metrics import MetricsCollector
 from leafs.reviewer import LessonReviewer
+from leafs.temporal import DEFAULT_BUDGET, TemporalRetriever
 from leafs.tracker import LessonTracker
 from leafs.utils import DEFAULT_CONFIG, load_config
 
@@ -88,6 +90,10 @@ class leaFS:
         )
         self.reviewer: LessonReviewer = LessonReviewer(self.store)
         self.metrics: MetricsCollector = MetricsCollector(self.store)
+        # Temporal hybrid backbone -- lazily built on first temporal_context()
+        # use so constructing a leaFS never creates journal dirs as a side
+        # effect. ``reseed`` re-syncs the journal from the store.
+        self.journal: Optional[MemoryJournal] = None
 
     # ------------------------------------------------------------------
     # learn / apply / search / get
@@ -147,6 +153,46 @@ class leaFS:
     def get_all_lessons(self) -> list[Lesson]:
         """Return every lesson in the store."""
         return self.store.get_all_lessons()
+
+    # ------------------------------------------------------------------
+    # temporal hybrid context
+    # ------------------------------------------------------------------
+    def temporal_context(
+        self,
+        budget: int = DEFAULT_BUDGET,
+        active_domains: Optional[list] = None,
+        reseed: bool = False,
+    ) -> str:
+        """Return the (C) Hybrid constant-size temporal context (<= ``budget`` lines).
+
+        Seeds the append-only journal from the lesson store on first use (or
+        whenever ``reseed`` is set), then renders it through the temporal
+        retriever: ``cover`` fixes the recency-decaying window, the relevance
+        scorer heads each block. Incremental store->journal sync is a Tier 3
+        concern; callers re-sync explicitly via ``reseed``.
+
+        Seeding discipline (F3): the journal is append-only, so the normal path
+        seeds ONLY when the on-disk journal is empty (first-ever use). A second
+        ``leaFS()`` instance over the same persistent store must NOT re-append
+        every lesson (it would duplicate the whole journal). ``reseed=True`` is
+        an explicit re-sync: it wipes the journal and rebuilds from the store
+        so new lessons appear and nothing is duplicated.
+        """
+        if self.journal is None:
+            journal_dir = os.path.join(self.store_path, "journal")
+            self.journal = MemoryJournal(journal_dir)
+        if reseed:
+            # Explicit re-sync: clear stale records, then seed fresh. Appending
+            # onto the existing journal would duplicate every lesson.
+            self.journal.reset()
+            self.journal.seed_from_lessons(self.store.get_all_lessons())
+        elif len(self.journal) == 0:
+            # Normal path: seed only on first-ever use (empty on-disk journal).
+            # Never re-append -- a second instance over the same store reads the
+            # existing journal as-is.
+            self.journal.seed_from_lessons(self.store.get_all_lessons())
+        retriever = TemporalRetriever(self.journal, budget=budget)
+        return retriever.context(active_domains=active_domains)
 
     # ------------------------------------------------------------------
     # review / metrics

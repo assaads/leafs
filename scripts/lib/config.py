@@ -49,7 +49,8 @@ CONFIG_DEFAULTS = {
     # NEW: Retrieval
     "retrieval_max_items": 50,
     "retrieval_max_chars": 8000,
-    "retrieval_mode": "layered",  # layered | simple
+    "retrieval_mode": "hybrid",  # hybrid | temporal | layered | simple
+    "retrieval_max_lines": 96,  # constant reading budget (~8k tokens)
 
     # NEW: Secret redaction
     "secret_redaction_enabled": True,
@@ -186,8 +187,8 @@ def validate_config(config):
         errors.append(f"promotion_review_mode must be one of: {', '.join(valid_modes)}")
 
     # Validate retrieval_mode
-    retrieval_mode = config.get("retrieval_mode", "layered")
-    valid_retrieval_modes = {"layered", "simple"}
+    retrieval_mode = config.get("retrieval_mode", "hybrid")
+    valid_retrieval_modes = {"hybrid", "temporal", "layered", "simple"}
     if retrieval_mode not in valid_retrieval_modes:
         errors.append(f"retrieval_mode must be one of: {', '.join(valid_retrieval_modes)}")
 
