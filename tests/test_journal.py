@@ -256,5 +256,24 @@ class TestBuildable(_JournalTestBase):
         self.assertIn((0, 2), before)
 
 
+class TestZoom(_JournalTestBase):
+    def test_zoom_returns_two_children(self):
+        for i in range(4):
+            self.j.append(f"m{i}")
+        self.j.build_summary(0, 2, compressor=lambda lo, hi, recs: "AB")
+        out = self.j.zoom(0, 4)
+        self.assertEqual(len(out), 2)
+        # left half [0,2) has a built summary; right half [2,4) does not
+        self.assertEqual(out[0], {"block": (0, 2), "summary": "AB"})
+        self.assertEqual(out[1], {"block": (2, 4), "summary": None})
+
+    def test_zoom_leaf_returns_raw_memories(self):
+        self.j.append("a"); self.j.append("b")
+        out = self.j.zoom(0, 2)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]["text"], "a")
+        self.assertEqual(out[1]["text"], "b")
+
+
 if __name__ == "__main__":
     unittest.main()

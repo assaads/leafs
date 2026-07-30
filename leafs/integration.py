@@ -216,6 +216,11 @@ class leaFS:
                 self.journal.seed_from_lessons(self.store.get_all_lessons())
         return _recall(self.journal, query, active_domains=active_domains, cap=cap)
 
+    def zoom(self, lo: int, hi: int) -> list:
+        if self.journal is None:
+            self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
+        return self.journal.zoom(lo, hi)
+
     # ------------------------------------------------------------------
     # review / metrics
     # ------------------------------------------------------------------

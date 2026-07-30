@@ -117,6 +117,12 @@ def _build_parser(config: Optional[dict] = None) -> argparse.ArgumentParser:
     p_recall.add_argument("query", help="search terms (text/tags)")
     p_recall.add_argument("--cap", type=int, default=96, help="max results")
 
+    # zoom --------------------------------------------------------------
+    p_zoom = sub.add_parser(
+        "zoom", parents=[common], help="expand a block into its two halves"
+    )
+    p_zoom.add_argument("range", help="block range lo-hi, e.g. 0-4")
+
     # list --------------------------------------------------------------
     sub.add_parser("list", parents=[common], help="list all lesson titles")
 
@@ -208,6 +214,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if cmd == "recall":
             for hit in fs.recall(args.query, cap=args.cap):
                 print(f"[#{hit.get('i')}] {hit.get('text','')}")
+            return 0
+
+        if cmd == "zoom":
+            lo_s, hi_s = args.range.split("-")
+            for half in fs.zoom(int(lo_s), int(hi_s)):
+                if "text" in half:
+                    print(f"[#{half.get('i')}] {half.get('text','')}")
+                else:
+                    blk = half["block"]
+                    print(f"[#{blk[0]}-{blk[1] - 1}] {half.get('summary') or '(unbuilt)'}")
             return 0
 
         if cmd == "list":

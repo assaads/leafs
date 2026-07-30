@@ -327,6 +327,18 @@ class MemoryJournal:
                 out.append((lo, hi))
         return out
 
+    def zoom(self, lo: int, hi: int) -> list:
+        """Return the two halves of block [lo, hi): raw memory for a size-1
+        half, else ``{"block": (a,b), "summary": <built or None>}``."""
+        mid = (lo + hi) // 2
+        out = []
+        for a, b in ((lo, mid), (mid, hi)):
+            if b - a == 1:
+                out.append(self.read(a))
+            else:
+                out.append({"block": (a, b), "summary": self.get_summary(a, b)})
+        return out
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()

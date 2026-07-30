@@ -85,8 +85,8 @@ fraud_notes: []
 - [x] T3 `leafs/journal.py` -- implement: buildable()->list[(lo,hi)] via cover.buildable_blocks minus built; doc pending() -- verify: `pytest tests/test_journal.py::TestBuildable -q` exit 0 AND `pytest tests/test_journal.py -q` green -- F10 nap-input contract
 - [x] T4 `tests/test_recall.py` -- test: returns matching+ranked+capped; empty query returns all ranked
 - [x] T4 `leafs/recall.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: recall(journal,query,active_domains,cap); leaFS.recall facade (lazy-seed); CLI `recall` subparser + `if cmd=="recall":` dispatch (leaFS(args.store,args.log)) -- verify: `pytest tests/test_recall.py -q` exit 0 -- on-demand search
-- [ ] T5 `tests/test_journal.py::TestZoom` -- test: zoom returns two children (raw for size-1, {block,summary} else)
-- [ ] T5 `leafs/journal.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: zoom(lo,hi); leaFS.zoom; CLI `zoom range` -- verify: `pytest tests/test_journal.py::TestZoom -q` exit 0 AND `pytest tests/test_journal.py -q` green -- tree descent
+- [x] T5 `tests/test_journal.py::TestZoom` -- test: zoom returns two children (raw for size-1, {block,summary} else)
+- [x] T5 `leafs/journal.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: zoom(lo,hi); leaFS.zoom; CLI `zoom range` -- verify: `pytest tests/test_journal.py::TestZoom -q` exit 0 AND `pytest tests/test_journal.py -q` green -- tree descent
 - [ ] T6 `tests/test_nap.py` -- test: nap_prompt mentions range/budget/command; apply_nap builds + clears buildable
 - [ ] T6 `leafs/nap.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: nap_prompt/apply_nap; leaFS.nap/nap_queue; CLI `nap` + `nap-next` -- verify: `pytest tests/test_nap.py -q` exit 0 -- agent-driven compression
 - [ ] T7 `tests/test_temporal.py::TestSnapshotT` -- test: same T freezes output across append; part paginates
