@@ -64,8 +64,10 @@ acceptable for v0.1.0, listed here so nothing is silently shelved. Track for a f
   cover-hybrid-memory Tier-1 adversarial review (finding F9).
 - **Acceptable for:** Tier-1 foundation (constant-context retrieval works; tag relevance is a
   reasonable default).
-- **Suggested fix (deferred):** thread the real `score_learning` (or a package-port of it) into
-  `TemporalRetriever` via the facade/hook so the relevance fusion is live.
+- **Status: RESOLVED (2026-07-30)** — Tier 2/3 plan Task 2 ported `score_learning`'s weights into
+  `leafs.temporal.leafs_score` (`temporal.py:31`) and made it the `TemporalRetriever` default
+  (`self.score = score or leafs_score`); tag-match still heads each block. Recency made tz-safe
+  (handles date-only `ts`) by review patch E1.
 
 ## 6. `MemoryJournal.pending()` children-ready semantics vs `cover.buildable_blocks` (medium)
 
@@ -76,9 +78,10 @@ acceptable for v0.1.0, listed here so nothing is silently shelved. Track for a f
   Surfaced by the cover-hybrid-memory Tier-1 adversarial review (finding F10).
 - **Acceptable for:** Tier-1 (no `nap` consumer of `pending()` exists; the constant-context path
   does not call `build_summary`/`pending`).
-- **Suggested fix (deferred):** when Tier-2 `nap` is built, decide the nap input contract —
-  `pending()` (strict bottom-up) vs `buildable_blocks` (all levels) — and re-align the work-spike
-  test to the chosen quantity.
+- **Status: RESOLVED (2026-07-30)** — Tier 2/3 plan Task 3 added `MemoryJournal.buildable()` (all
+  levels, `journal.py:366`) for total-remaining-work visibility. The Tier-2 `nap` input contract
+  was settled: `nap_queue` returns `pending()` (children-ready, bottom-up, `integration.py:246`)
+  so `apply_nap` never rejects a queued block; `buildable()` stays for visibility only.
 
 ## 7. `MemoryJournal.read`/`read_all` no corrupt-line tolerance (low)
 
@@ -89,5 +92,8 @@ acceptable for v0.1.0, listed here so nothing is silently shelved. Track for a f
   the cover-hybrid-memory Tier-1 adversarial review (finding F11).
 - **Acceptable for:** Tier-1 (append-only greatly reduces the corruption surface; the hook never
   crashes).
-- **Suggested fix (deferred):** skip unparseable trailing lines with a warning (or quarantine
-  them) when hardening the store for long-lived use.
+- **Status: RESOLVED (2026-07-30)** — Tier 2/3 plan Task 1 made `read()`/`read_all()` skip
+  unparseable JSONL lines (counted in `skipped_lines`, mutation under `self._lock`,
+  `journal.py:121`) and reframed `read(i)` as the i-th successfully-parsed record; `_count_lines`
+  counts only valid lines so `__len__ == len(read_all())`. `get_summary` also decodes with
+  `errors="replace"` so a truncated multibyte summary never crashes (review patch E3).

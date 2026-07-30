@@ -2,7 +2,7 @@
 title: 'Cover-Based Hybrid Memory — Tier 2/3 + Review-Hardening'
 type: 'feature'
 created: '2026-07-30'
-status: 'in-progress'
+status: 'done'
 baseline_commit: '7111acb2898845a6517269c648fc6d9259763083'
 context:
   - '{project-root}/docs/superpowers/plans/2026-07-30-cover-hybrid-memory-tier2-3.md'
@@ -14,12 +14,15 @@ assumptions:
   - '[plan-patch T1 / F11] plan literal T1 code makes read/read_all skip corrupt JSONL but leaves _count_lines/__len__ counting raw lines, so __len__ != len(read_all()) and TemporalRetriever.context() crashes (max([])) on the very corrupt-line test T1 adds. Patched _count_lines to count only valid (parseable) lines, making __len__ consistent with read_all/read — coherent with the plans reframing of read(i) as "i-th successfully-parsed record". Append now parses lines (was a raw line count) — accepted constant-factor cost; journal is not a hot path and F11 prioritizes never-crash.'
   - '[plan-patch T9 / fixture] plan T9 RED test writes .md files into the tier dir, but scripts/lib/evolution.py:propose_merges only reads .yaml tag files (via _iter_tag_files, comparing each learnings "rule" field with find_similar). .md files are invisible to the flagger, so the plans literal test would never fire a merge and could not pass even after a correct model_fn implementation. Rewrote the fixture as a .yaml tag file with two near-duplicate "rule" strings + a shared tag (Jaccard ~0.83 >= 0.5), mirroring test_evolution.py existing _tier/tmp_path convention. Test INTENT unchanged (model_fn merges a flagged pair; None preserves flag-only). Added a second test asserting model_fn=None keeps flag-only behavior.'
   - '[plan-patch T10 / clock unification] plan literal T10 has mismatched clocks: last_created_at() reads each journal records "ts" (append wall-clock _now()), but seed_from_lessons(since=) compares against the lesson metadata "created_at". Since the wall-clock (e.g. 2026-07-30) is newer than every lesson created_at, since would skip ALL lessons and n2 would stay 1 (test fails). Fix: append() gained an optional ts= param (default _now()); seed_from_lessons now stamps each record with the lessons created_at as ts, so last_created_at() and since share one clock. Seeded records now carry the lesson date (a recency-score improvement: leafs_score computes days_old from the real lesson age). Plain append() callers unaffected (ts defaults to _now()).'
-review_mode: ''
+  - '[interpretation] B6 (step-04 patch): leaFS.nap_queue now returns pending()[:limit] (children-ready) instead of buildable()[:limit]. This supersedes the plan Task-3 F10 premise that nap consumes buildable() (all levels) — the dense-prefix invariant requires a parent summary built FROM built children, so only children-ready blocks are compressible; apply_nap children-ready guard (P3) enforces this, and nap_queue must match it (else nap-next directs the agent at blocks nap will reject). buildable() is unchanged and still available for total-remaining-work visibility. plan test_buildable_includes_higher_levels still passes.'
+review_mode: 'self-review'
 research_mode: 'skipped'
 research_notes:
   - '[plan] plan-research not triggered — pure stdlib internal logic (datetime/json/threading/argparse/pathlib only, OptMem algorithm ported as logic). No 3rd-party API, version, or external-service surface. Smart-gate correctly returned 0 triggers.'
-fraud_verdict: ''
-fraud_notes: []
+fraud_verdict: 'VERIFIED WITH CAVEATS'
+fraud_notes:
+  - 'Core claims directly observed by the main thread (step-04c): full suite re-run fresh = 861 passed, 3 skipped, exit 0; `git diff --stat` = 1190 ins / 47 del across 18 files (no surprise files); weakened-test scan clean (no skip/assert-True/commented-assert/bare-pass); no debug debris in production paths (the 5 `print()` hits are cli.py legitimate CLI output, matching existing search/list commands); all 13 review fixes present in the diff — 8 HIGH confirmed incl. E2 via `if len(memories) < snapshot_T: snapshot_T = len(memories)` (the `min(snapshot_T` grep token was absent because an if-clamp was used, not a bug); AC "all 10 met" corroborated by the independent acceptance auditor which ran the code (CLI smoke exit 0, 5 boundaries hold, revert-scan clean).'
+  - 'CAVEAT (transitively relied, not independently re-derived): per-test RED-genuineness for the 24 new tests was NOT revert-verified one-by-one by the main thread — relied on the patchers RED-confirmations (TDD mandate) + a clean weakening-scan + the auditor code-level verification of T9/T10 test genuineness. No fraud signal observed on any surface.'
 ---
 
 <!-- This spec is a ready-for-dev WRAPPER around the detailed plan at
@@ -123,3 +126,72 @@ Anchor-verified adaptations to the plan's literal snippets (these are convention
 - `python3 -m leafs.cli learn "demo lesson" "body" --tags backend && python3 -m leafs.cli nap-next && python3 -m leafs.cli recall "demo"` -- expected: end-to-end CLI smoke succeeds (final verification).
 
 **Manual checks (if no CLI):** none — every task has a pytest `verify:` gate above.
+
+## Suggested Review Order
+
+> Relative links resolve from this spec's directory (`_bmad/specs/`). Ctrl+click (Cmd+click on macOS) a stop to jump to it.
+
+**Entry point — `leaFS` facade (orchestration hub)**
+
+- The SessionStart hook + CLI enter here; incremental `sync_from_learnings` unifies the hybrid data source (fixes the Tier-1 empty-store caveat).
+  [`integration.py:208`](../../leafs/integration.py#L208)
+
+- `recall`/`zoom`/`nap`/`nap_queue` facades seed-then-search over the journal.
+  [`integration.py:218`](../../leafs/integration.py#L218)
+
+**Core store — `MemoryJournal`**
+
+- F11 corrupt-line tolerance: `read_all` skips unparseable lines; `skipped_lines` mutated under the lock.
+  [`journal.py:121`](../../leafs/journal.py#L121)
+
+- `read(i)` reframed as the i-th *parsed* record — keeps `__len__ == len(read_all())`.
+  [`journal.py:103`](../../leafs/journal.py#L103)
+
+- Incremental + idempotent seed: membership dedup on the *normalized* title (review patch B2).
+  [`journal.py:200`](../../leafs/journal.py#L200)
+
+- `buildable()` — all unbuilt levels (F10; total-remaining-work visibility; nap uses `pending()`).
+  [`journal.py:366`](../../leafs/journal.py#L366)
+
+- `zoom()` — power-of-two-validated descent; size-1 returns the raw memory.
+  [`journal.py:384`](../../leafs/journal.py#L384)
+
+- `get_summary()` — decodes `errors="replace"` so a truncated multibyte summary never crashes.
+  [`journal.py:265`](../../leafs/journal.py#L265)
+
+**Retrieval & scoring — `temporal`**
+
+- F9: `leafs_score` ports `score_learning` weights; recency is tz-safe (date-only `ts` works).
+  [`temporal.py:31`](../../leafs/temporal.py#L31)
+
+- `context()` — snapshot-`T` pagination; clamps `T` to records (never-crash); single `read_all` (O(T)).
+  [`temporal.py:97`](../../leafs/temporal.py#L97)
+
+**Tier-2 capabilities — new modules**
+
+- `recall` — on-demand, ranked, capped full-log search.
+  [`recall.py:16`](../../leafs/recall.py#L16)
+
+- `nap` — CLI-instructed compression; `apply_nap` guards children-ready (dense-prefix) + rejects empties.
+  [`nap.py:25`](../../leafs/nap.py#L25)
+
+**Externalized model & config split**
+
+- `propose_merges(model_fn=…)` actually merges a flagged pair when a model is injected; default stays flag-only (injectable, no hard-coded LLM).
+  [`evolution.py:182`](../../scripts/lib/evolution.py#L182)
+
+- Reading budget (`max_lines`) split from per-entry cap (`entry_chars`); no storage cap by design.
+  [`config.py:54`](../../scripts/lib/config.py#L54)
+
+**Hook wiring & CLI**
+
+- `retrieve.py` hybrid path syncs before render so new lessons appear without `reseed`.
+  [`retrieve.py:58`](../../scripts/retrieve.py#L58)
+
+- `recall`/`zoom`/`nap`/`nap-next` subcommands; inclusive range notation round-trips with `nap-next`.
+  [`cli.py:114`](../../leafs/cli.py#L114)
+
+**Docs — findings closed by this plan**
+
+- F9/F10/F11 marked RESOLVED here (§5/6/7), with pointers to the implementing code.
+  [`deferred-work.md:57`](../../docs/specs/deferred-work.md#L57)

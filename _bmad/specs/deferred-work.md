@@ -1,0 +1,71 @@
+# Deferred Work — cover-hybrid Tier 2/3 run (2026-07-30)
+
+Items triaged as `defer` during the step-03b adversarial self-review of
+`docs/cover-hybrid-tier2-3` (spec: `spec-cover-hybrid-tier2-3.md`). These are
+NOT regressions caused by this change that block it; they are pre-existing
+issues amplified by it, or genuine future enhancements. Surfaced again at step-05.
+
+## D1 — snapshot-T / pagination not wired through the facade + hook [low]
+`TemporalRetriever.context(active_domains, part, T, page_size)` (Task 7) is
+delivered and tested at the retriever layer, but `leaFS.temporal_context()` and
+`scripts/retrieve.py._temporal_context()` (the only production SessionStart path)
+do not forward `part`/`T`/`page_size`. So pagination is currently reachable only
+by direct `TemporalRetriever` callers (the tests). This satisfies Task 7's
+stated contract (the method + its tests) but does not yet deliver multi-page
+context to the live hook.
+**Future:** when multi-page / append-safe context is needed at SessionStart,
+forward the params through the facade and teach the hook which page to render.
+
+## D2 — O(N^2) seeding structure is pre-existing (Tier 1) [low]
+`MemoryJournal.append()` calls `_count_lines()` to find the next index, and
+`_count_lines()` scans the whole log. Seeding N lessons is therefore O(N^2) in
+the number of memories. This structure predates this change (Tier 1); the F11
+patch (Task 1) additionally made `_count_lines` parse each line (json.loads) to
+count only *valid* records (required so `__len__ == len(read_all())`). The added
+per-line parse cost is the price of the F11 never-crash invariant.
+**Future:** make `append()` O(1) amortized via a cross-process-safe count
+(track on-disk length, invalidate under the existing flock) — a separate design
+task with cross-process consistency implications, out of scope for this plan.
+
+## D3 — unbounded LOG.jsonl growth (availability) [low]
+Storage is unbounded + append-only by design (`config/leafs_config.yaml`).
+Combined with the (now-fixed) O(T^2) `context()` this amplified cost on
+SessionStart. Patch #2 (context → O(T)) removes the amplification. The
+underlying unbounded-append posture + absence of a growth alarm / `skipped_lines`
+metric remains a pre-existing posture, not introduced here.
+**Future:** add a size/growth alarm and/or a `skipped_lines` metric if runaway
+log growth becomes a real operational concern.
+
+## Step-04 review deferred items (2026-07-30)
+
+### D4 — `reset()` not held under `self._lock` [low, pre-existing]
+`MemoryJournal.reset()` (Tier 1) unlinks `LOG.jsonl` + `TREE/*` and re-touches
+the log without acquiring `self._lock`, so it races in-process with a concurrent
+`append()`/`build_summary()` (a concurrent append can write to the unlinked
+inode). Pre-existing Tier-1 code, unchanged by this work; the threading.Lock is
+in-process only (cross-process safety is via flock, separate).
+**Future:** hold `self._lock` across reset()'s unlink+touch.
+
+### D5 — `seed_from_lessons` same-title-same-day distinct-lesson collision [low]
+The P1/B2 fix dedups by (normalized-title, created_at). Two genuinely-distinct
+lessons sharing the same title AND the same date-granular `created_at` collide
+and the second is dropped (the common same-day-different-title and idempotent
+cases are handled). A robust fix needs a stable lesson identity plumbed into
+`seed_from_lessons` (lesson id), not title+date.
+**Future:** dedup by stable lesson id when one is available; fall back to
+(title, created_at) otherwise.
+
+### D6 — `propose_merges` int-vs-str id TypeError [low, pre-existing]
+`pair = tuple(sorted([a.get("id"), b.get("id")]))` raises `TypeError` if two ids
+have incompatible types (int vs str); swallowed by `run_evolution`'s broad
+`except`, silently losing that run's merge proposals. Pre-existing flagger
+logic (not introduced by T9's `model_fn` addition); mixed id types are unusual.
+**Future:** coerce ids to `str` before `sorted`, or `key=str`.
+
+### D7 — `seed_from_lessons(since=)` param is now dead [low]
+P1 changed dedup to membership-based, making the `since` high-water parameter
+unused (membership is the authority). Retained in the signature for back-compat
+with the plan's documented interface; `sync_from_learnings` still computes and
+passes it (harmlessly discarded). Documented in the method docstring.
+**Future:** either remove `since` (and update the plan interface) or give it a
+real role. Low priority — it is documented, not misleading at the code level.
