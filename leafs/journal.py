@@ -73,6 +73,7 @@ class MemoryJournal:
         (self.dir / _TREE_DIR).mkdir(exist_ok=True)
         self.log_path = self.dir / _LOG_NAME
         self._lock = threading.Lock()
+        self._skipped_lines = 0
         # Touch the log so reads of an empty journal are well-defined.
         self.log_path.touch(exist_ok=True)
 
@@ -94,42 +95,72 @@ class MemoryJournal:
         return i
 
     def read(self, i: int) -> dict:
-        """Return memory #i (positional). Raises IndexError if out of range."""
+        """Return the i-th successfully-parsed record. Raises IndexError if out of range."""
+        seen = 0
+        lineno = -1
         with open(self.log_path, "r", encoding="utf-8") as f:
-            # ``lineno`` is pre-bound so an EMPTY log raises IndexError (not
-            # UnboundLocalError) as documented -- the for-loop never executes
-            # on an empty file, so ``lineno`` would otherwise be undefined.
-            lineno = -1
             for lineno, line in enumerate(f):
-                if lineno == i:
-                    return json.loads(line)
-        raise IndexError(f"memory #{i} out of range (log has {lineno + 1} lines)")
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if seen == i:
+                    return rec
+                seen += 1
+        raise IndexError(f"memory #{i} out of range (log has {seen} valid records)")
 
     def read_all(self) -> list[dict]:
-        """Return every memory as a list, in index order. O(T), one pass.
-
-        Used by the temporal retriever so context rendering is O(T) rather
-        than the O(T**2) of one ``read`` per member.
-        """
+        """All records in one pass. Corrupt/truncated lines are skipped
+        (counted in ``skipped_lines``) rather than crashing the read."""
+        self._skipped_lines = 0
         out: list[dict] = []
         if not self.log_path.exists():
             return out
         with open(self.log_path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
-                if line:
+                if not line:
+                    continue
+                try:
                     out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    self._skipped_lines += 1
         return out
+
+    @property
+    def skipped_lines(self) -> int:
+        """Count of corrupt/truncated lines skipped by the last bulk read."""
+        return self._skipped_lines
 
     def __len__(self) -> int:
         return self._count_lines()
 
     def _count_lines(self) -> int:
-        """Number of memories = number of log lines."""
+        """Number of memories = number of valid (parseable) log lines.
+
+        Corrupt/truncated lines (e.g. a process killed mid-write) are not
+        memories and are skipped, keeping ``__len__`` consistent with
+        ``read_all`` / ``read``. Without this, a stray partial tail line
+        would inflate ``len(journal)`` past the valid records and make
+        ``cover(len(journal), ...)`` slice into empty member lists.
+        """
         if not self.log_path.exists():
             return 0
+        n = 0
         with open(self.log_path, "r", encoding="utf-8") as f:
-            return sum(1 for _ in f)
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                n += 1
+        return n
 
     def reset(self) -> None:
         """Wipe the on-disk log + summary tree for a fresh re-seed.

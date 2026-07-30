@@ -214,5 +214,25 @@ class TestAppendConcurrency(_JournalTestBase):
         self.assertEqual(read_back, set(range(total)))
 
 
+class TestCorruptLineTolerance(_JournalTestBase):
+    def test_read_all_skips_corrupt_last_line(self):
+        self.j.append("good one", tags=["backend"])
+        # Append a truncated/garbage line directly (simulates a process killed mid-write).
+        with open(self.j.log_path, "a", encoding="utf-8") as f:
+            f.write('{"i": 99, "text": "broken\n')  # no closing, invalid JSON
+        records = self.j.read_all()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["text"], "good one")
+        self.assertEqual(self.j.skipped_lines, 1)
+
+    def test_context_does_not_crash_on_corrupt_line(self):
+        from leafs.temporal import TemporalRetriever
+        self.j.append("a"); self.j.append("b")
+        with open(self.j.log_path, "a", encoding="utf-8") as f:
+            f.write('{"i": 99, "text": "broken\n')
+        ctx = TemporalRetriever(self.j, budget=96).context()
+        self.assertIsInstance(ctx, str)  # no exception
+
+
 if __name__ == "__main__":
     unittest.main()

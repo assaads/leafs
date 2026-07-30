@@ -1,0 +1,123 @@
+---
+title: 'Cover-Based Hybrid Memory — Tier 2/3 + Review-Hardening'
+type: 'feature'
+created: '2026-07-30'
+status: 'in-progress'
+baseline_commit: '7111acb2898845a6517269c648fc6d9259763083'
+context:
+  - '{project-root}/docs/superpowers/plans/2026-07-30-cover-hybrid-memory-tier2-3.md'
+assumptions:
+  - '[default-config] plan auto-approved (step-02 auto-approve — no human gate after the plan phase; the human checkpoint is step-04 after implementation).'
+  - '[inferred-requirement] BMAD config.yaml absent in this project — implementation_artifacts resolved to _bmad/specs/ (existing specs dir); no team/user customization overrides present.'
+  - '[interpretation] spec is a compact wrapper referencing the detailed plan doc rather than duplicating its ~1100 lines, to hold context-rot risk low; the plan remains the authoritative per-task contract.'
+  - '[branch] task prompt said branch docs/cover-hybrid-tier2-3 but checkout was on docs/cover-hybrid-tier2-3-plan; created docs/cover-hybrid-tier2-3 from HEAD 7111acb (plan commit) so implementation lands on the named branch.'
+  - '[plan-patch T1 / F11] plan literal T1 code makes read/read_all skip corrupt JSONL but leaves _count_lines/__len__ counting raw lines, so __len__ != len(read_all()) and TemporalRetriever.context() crashes (max([])) on the very corrupt-line test T1 adds. Patched _count_lines to count only valid (parseable) lines, making __len__ consistent with read_all/read — coherent with the plans reframing of read(i) as "i-th successfully-parsed record". Append now parses lines (was a raw line count) — accepted constant-factor cost; journal is not a hot path and F11 prioritizes never-crash.'
+review_mode: ''
+research_mode: 'skipped'
+research_notes:
+  - '[plan] plan-research not triggered — pure stdlib internal logic (datetime/json/threading/argparse/pathlib only, OptMem algorithm ported as logic). No 3rd-party API, version, or external-service surface. Smart-gate correctly returned 0 triggers.'
+fraud_verdict: ''
+fraud_notes: []
+---
+
+<!-- This spec is a ready-for-dev WRAPPER around the detailed plan at
+     docs/superpowers/plans/2026-07-30-cover-hybrid-memory-tier2-3.md.
+     The plan holds the exact per-task RED tests + GREEN implementations;
+     this file adds the fable named-verification gates, the convention
+     adaptations the anchor scan surfaced, and the workflow state
+     (assumptions / review_mode / fraud_verdict). Do not duplicate the
+     plan's code bodies here. -->
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Problem:** Tier 1 (merged on `master`) shipped an append-only `MemoryJournal`, a cover-based `TemporalRetriever`, and a `hybrid` retrieval hook — but left three review findings open (F9/F10/F11) and the Tier 2/3 capabilities (on-demand `recall`, tree `zoom`, agent-driven `nap`, snapshot-`T` pagination, split budgets, externalized merge semantics) and the store-unification caveat (hybrid reads an empty package store) unimplemented.
+
+**Approach:** Implement the 10-task plan sequentially with TDD (RED→GREEN→commit per task). All logic is stdlib-only (no new deps); algorithms are ported from OptMem as logic only. Injectability is preserved: compressor/score/model are passed as parameters, never hard-coded.
+
+## Boundaries & Constraints
+
+**Always:**
+- Stdlib only — `datetime`, `json`, `threading`, `argparse`, `pathlib`. No new dependencies.
+- TDD RED→GREEN→commit for every task; the full suite stays green at every commit (baseline: 827 passed, 3 skipped).
+- Append-only invariant on `MemoryJournal.LOG.jsonl` (`"a"` mode; rewrite only via explicit `reset()`). Byte-exact dense-prefix invariant on `TREE/<size>`.
+- Never-crash invariant: `scripts/retrieve.py` stays wrapped in `try/except Exception: return ""` (exit 0, emit nothing on failure).
+- Compressor/score/model are injectable — production calls them via parameters; tests pass fakes. No hard-coded LLM/API calls.
+- `nap` is CLI-instructed + synchronous — the agent runs `leafs nap <range> "<summary>"` before its next action; nothing runs in the background.
+
+**Ask First:** none — the plan is a fully-resolved implementation contract; every decision is made.
+
+**Never:**
+- Out of scope: the pre-existing package-health backlog in `docs/specs/deferred-work.md` §1–4 (stale_lessons disconnect, LessonStore write-amplification, LESSONS.md last-writer-wins, find_duplicates O(n²) perf). Separate plan.
+- No background/daemon compression, no async triggers, no new external dependencies, no network calls.
+
+</frozen-after-approval>
+
+## Code Map
+
+- `docs/superpowers/plans/2026-07-30-cover-hybrid-memory-tier2-3.md` — the authoritative per-task implementation contract (exact tests + code). Anchor-verified against HEAD `7111acb`.
+- `leafs/journal.py` — MODIFY T1/T3/T5/T10. `MemoryJournal` (init, read, read_all, pending, build_summary(lo,hi,compressor)->str, get_summary->Optional[str], level_count, seed_from_lessons, SUMMARY_CHARS=280, _SUMMARY_REC=312). Add skipped_lines/buildable/zoom/last_created_at/seed_from_lessons(since=).
+- `leafs/temporal.py` — MODIFY T2/T7/T9. `TemporalRetriever(journal,budget=96,score=None)` (self.score=score or default_score), `context(active_domains=None)`, `default_score`, `_render(memory,i,draft=False,group=None)`, `cover` imported. Lacks datetime/timezone import (T2 adds it).
+- `leafs/cover.py` — READ-ONLY dependency. `cover(T,budget)->list[(lo,hi)]`, `buildable_blocks(T)->list[(lo,hi)]` (size=2,4,8…; k in range(T//size)).
+- `leafs/recall.py` — NEW T4. `recall(journal,query,active_domains,cap)->list[dict]`.
+- `leafs/nap.py` — NEW T6. `nap_prompt(lo,hi,remaining)->str`, `apply_nap(journal,lo,hi,summary)->bool`.
+- `leafs/integration.py` — MODIFY T4/T5/T6/T10. `class leaFS(store_path=None,log_path=None)`; attrs store/store_path/journal; `temporal_context(budget,active_domains,reseed=False)`; `learn(title,content,**metadata)`; `import os`, `from leafs.journal import MemoryJournal`. Add recall/zoom/nap/nap_queue/sync_from_learnings.
+- `leafs/cli.py` — MODIFY T4/T5/T6. `_build_parser(config=None)`; `sub=add_subparsers(dest="command",required=True)`; `common` parent parser; dispatch is an `if cmd=="...": ... return` chain (NOT elif); call site `leaFS(args.store, args.log)`.
+- `scripts/lib/config.py` + `config/leafs_config.yaml` — MODIFY T8. CONFIG_DEFAULTS has retrieval_mode/retrieval_max_lines(96)/retrieval_max_chars/retrieval_max_items(50). YAML has NO retrieval block yet (T8 adds it).
+- `scripts/lib/evolution.py` — MODIFY T9. `propose_merges(tier_dir,threshold=0.8,now=None)`; duplicate branch appends `{"pair":(a,b),...}`; compared texts via `a.get("rule","")`; similarity via `find_similar` (from scripts.lib.storage). Add `model_fn=None`.
+- `scripts/retrieve.py` — MODIFY T10. `_temporal_context(config,active_domains)` wrapped try/except returning "".
+- `tests/test_journal.py` — `_JournalTestBase(unittest.TestCase)` with `self.tmpdir` + `self.j` (NO self.d); unittest style.
+- `tests/test_temporal.py`, `tests/test_integration.py` — unittest.TestCase style.
+- `tests/test_config.py`, `tests/test_evolution.py` — **pytest plain classes (no unittest import)**.
+
+## Tasks & Acceptance
+
+> Exact RED tests + GREEN code for each task live in the plan (see Code Map). Each task below names its `verify:` observation (the fable named-verification gate — step-04c re-runs these as its claim set). Convention adaptations from the anchor scan apply where noted in Design Notes.
+
+**Execution (TDD — tests first, always):**
+
+- [x] T1 `tests/test_journal.py::TestCorruptLineTolerance` -- test: read_all/read skip corrupt JSONL; skipped_lines counts them; context() does not crash on a corrupt line
+- [x] T1 `leafs/journal.py` -- implement: tolerant read_all (try/except JSONDecodeError, count in _skipped_lines) + tolerant read (i-th parsed record) + skipped_lines property -- verify: `pytest tests/test_journal.py::TestCorruptLineTolerance -q` exit 0 AND `pytest tests/test_journal.py -q` all green -- F11 review hardening
+- [ ] T2 `tests/test_temporal.py::TestLeafsScore` -- test: tag-match+recency beats plain; leafs_score exists
+- [ ] T2 `leafs/temporal.py` -- implement: leafs_score(memory,active_domains) mirroring score_learning weights (domain +2.0, conf×0.5, recency from ts); make TemporalRetriever default; keep default_score alias; ADD `from datetime import datetime,timezone`; extend __all__ -- verify: `pytest tests/test_temporal.py::TestLeafsScore -q` exit 0 AND `pytest tests/test_temporal.py tests/test_journal.py -q` green -- F9
+- [ ] T3 `tests/test_journal.py::TestBuildable` -- test: buildable() includes higher-level roll-ups that pending() does not; buildable shrinks as blocks are built
+- [ ] T3 `leafs/journal.py` -- implement: buildable()->list[(lo,hi)] via cover.buildable_blocks minus built; doc pending() -- verify: `pytest tests/test_journal.py::TestBuildable -q` exit 0 AND `pytest tests/test_journal.py -q` green -- F10 nap-input contract
+- [ ] T4 `tests/test_recall.py` -- test: returns matching+ranked+capped; empty query returns all ranked
+- [ ] T4 `leafs/recall.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: recall(journal,query,active_domains,cap); leaFS.recall facade (lazy-seed); CLI `recall` subparser + `if cmd=="recall":` dispatch (leaFS(args.store,args.log)) -- verify: `pytest tests/test_recall.py -q` exit 0 -- on-demand search
+- [ ] T5 `tests/test_journal.py::TestZoom` -- test: zoom returns two children (raw for size-1, {block,summary} else)
+- [ ] T5 `leafs/journal.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: zoom(lo,hi); leaFS.zoom; CLI `zoom range` -- verify: `pytest tests/test_journal.py::TestZoom -q` exit 0 AND `pytest tests/test_journal.py -q` green -- tree descent
+- [ ] T6 `tests/test_nap.py` -- test: nap_prompt mentions range/budget/command; apply_nap builds + clears buildable
+- [ ] T6 `leafs/nap.py` + `leafs/integration.py` + `leafs/cli.py` -- implement: nap_prompt/apply_nap; leaFS.nap/nap_queue; CLI `nap` + `nap-next` -- verify: `pytest tests/test_nap.py -q` exit 0 -- agent-driven compression
+- [ ] T7 `tests/test_temporal.py::TestSnapshotT` -- test: same T freezes output across append; part paginates
+- [ ] T7 `leafs/temporal.py` -- implement: context(active_domains,part=0,T=None,page_size=None) snapshotting effective length to T -- verify: `pytest tests/test_temporal.py::TestSnapshotT -q` exit 0 AND `pytest tests/test_temporal.py tests/test_integration.py -q` green -- pagination
+- [ ] T8 `tests/test_config.py::TestRetrievalBudgetSplit` -- test: distinct reading budget + entry_chars; no storage cap; yaml retrieval block
+- [ ] T8 `scripts/lib/config.py` + `config/leafs_config.yaml` -- implement: retrieval_entry_chars in CONFIG_DEFAULTS; retrieval: block (mode/max_lines/entry_chars) in YAML. **pytest-style test (plain assert, no unittest)** -- verify: `pytest tests/test_config.py::TestRetrievalBudgetSplit -q` exit 0 AND `pytest tests/test_config.py tests/test_retrieval_mode.py -q` green -- budget split
+- [ ] T9 `tests/test_evolution.py::TestExternalizedMerge` -- test: model_fn merges a flagged pair; None preserves flag-only
+- [ ] T9 `scripts/lib/evolution.py` + `leafs/temporal.py` (module note) -- implement: propose_merges(...,model_fn=None) writes merged_rule on flag when model_fn supplied; exception->None fallback. **pytest-style test (plain assert)** -- verify: `pytest tests/test_evolution.py::TestExternalizedMerge -q` exit 0 AND `pytest tests/test_evolution.py -q` green -- externalize model
+- [ ] T10 `tests/test_integration.py::TestIncrementalSync` -- test: second seed appends only new; no duplication
+- [ ] T10 `leafs/journal.py` + `leafs/integration.py` + `scripts/retrieve.py` -- implement: seed_from_lessons(since=) + last_created_at(); leaFS.sync_from_learnings(); _temporal_context calls sync before render -- verify: `pytest tests/test_integration.py::TestIncrementalSync -q` exit 0 AND `pytest tests/test_integration.py tests/test_journal.py tests/test_retrieval_mode.py -q` green -- store unification
+
+**Acceptance Criteria:**
+- Given the Tier-1 suite is green, when all 10 tasks land, then the full suite is green (`pytest -q` ≥ 827 + new tests passed, 3 skipped, 0 failed) AND the CLI smoke (`learn`/`nap-next`/`recall`) runs end-to-end.
+- Given a corrupt/truncated JSONL line, when any read path runs, then it is skipped (counted) rather than crashing the hook.
+- Given new lessons after the first seed, when `temporal_context` runs, then they appear without duplication and without a manual `reseed`.
+
+## Design Notes
+
+Anchor-verified adaptations to the plan's literal snippets (these are convention-matching, not design changes):
+
+1. **CLI dispatch shape (T4/T5/T6):** `cli.py` uses an `if cmd == "<name>": ...; return` chain (a local `cmd` var), NOT `elif args.command`. Add new `if cmd == "recall":`/`"zoom":`/`"nap":`/`"nap-next":` blocks before the terminal `except Exception`. Use the existing call site `leaFS(args.store, args.log)`, not `leaFS()`, so `--store`/`--log` keep working.
+2. **pytest-style test files (T8/T9):** `test_config.py` and `test_evolution.py` are plain pytest classes with bare `assert` and no `unittest` import. Write `TestRetrievalBudgetSplit` and `TestExternalizedMerge` as plain classes using `assert` (not `unittest.TestCase`/`self.assertX`), matching each file's convention. The other three test files (journal/temporal/integration) are `unittest.TestCase` — keep those as the plan writes them.
+3. **temporal.py imports (T2):** add `from datetime import datetime, timezone` (the file currently only imports `typing` + `leafs.cover`). `leafs_score` needs both.
+4. **`learn` is `**metadata` (T10):** `fs.learn("x","body",created_at="...")` works because `created_at` flows through `**metadata`; no signature edit. The seed uses `.title` + `getattr(lesson.metadata,"created_at","")` / `getattr(lesson.metadata,"tags",[])`.
+5. **YAML retrieval block (T8):** there is no existing `retrieval:` block to edit — ADD it as a new top-level key.
+6. **`_JournalTestBase` (T1/T3/T5):** exposes `self.tmpdir` + `self.j` (no `self.d`). The plan's appended classes use only `self.j` — correct as-is.
+
+## Verification
+
+**Commands:**
+- `python3 -m pytest -q` -- expected: all green, ≥ 827 + new tests passed, 3 skipped, 0 failed (run after every task; required at every commit).
+- `python3 -m leafs.cli learn "demo lesson" "body" --tags backend && python3 -m leafs.cli nap-next && python3 -m leafs.cli recall "demo"` -- expected: end-to-end CLI smoke succeeds (final verification).
+
+**Manual checks (if no CLI):** none — every task has a pytest `verify:` gate above.
