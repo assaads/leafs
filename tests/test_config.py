@@ -254,3 +254,19 @@ class TestStagedPropagationConfigDefaults:
         assert config["stage3_projects"] == 3
         assert config["stage3_confidence"] == 0.9
         assert config["permanent_floor"] == 0.7
+
+
+class TestLogMaxBytesConfig:
+    """deferred-work Phase-7: ApplicationLog.max_bytes wired to config."""
+
+    def test_default_config_has_log_max_bytes(self):
+        from leafs.utils import DEFAULT_CONFIG
+
+        assert "log" in DEFAULT_CONFIG
+        assert DEFAULT_CONFIG["log"]["max_bytes"] == 10 * 1024 * 1024
+
+    def test_load_config_returns_log_table(self):
+        from leafs.utils import load_config
+
+        cfg = load_config("/nonexistent/path/to/force/defaults.yaml")
+        assert cfg["log"]["max_bytes"] == 10 * 1024 * 1024

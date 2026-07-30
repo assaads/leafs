@@ -1261,5 +1261,26 @@ class TestConfigWiring(unittest.TestCase):
         self.assertEqual(lesson.metadata.confidence, Confidence.HIGH)
 
 
+class TestMaxBytesWiring(unittest.TestCase):
+    """deferred-work Phase-7: leaFS forwards config log.max_bytes to tracker."""
+
+    def test_facade_forwards_configured_max_bytes(self) -> None:
+        import tempfile
+        import shutil
+        from unittest.mock import patch
+        from leafs.integration import leaFS
+
+        tmp = tempfile.mkdtemp(prefix="leafs-maxbytes-")
+        # Non-default value proves config is forwarded (ApplicationLog's own
+        # default is 10 MB, so asserting 5 MB fails until the wiring exists).
+        custom = {"log": {"max_bytes": 5 * 1024 * 1024}}
+        try:
+            with patch("leafs.integration.load_config", return_value=custom):
+                fs = leaFS(f"{tmp}/store", f"{tmp}/logs")
+            self.assertEqual(fs.tracker.log.max_bytes, 5 * 1024 * 1024)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

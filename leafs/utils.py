@@ -55,6 +55,9 @@ DEFAULT_CONFIG: dict = {
         "default_confidence": "MEDIUM",
         "max_search_results": 20,
     },
+    "log": {
+        "max_bytes": 10 * 1024 * 1024,  # 10 MB; bounds applications.jsonl
+    },
 }
 
 

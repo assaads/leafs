@@ -153,9 +153,19 @@ class ApplicationLog:
 class LessonTracker:
     """Tracks lesson applications and reflects them in lesson metadata."""
 
-    def __init__(self, lesson_store: LessonStore, log_path: str) -> None:
+    def __init__(
+        self,
+        lesson_store: LessonStore,
+        log_path: str,
+        max_bytes: Optional[int] = None,
+    ) -> None:
         self.store: LessonStore = lesson_store
-        self.log: ApplicationLog = ApplicationLog(log_path)
+        # None -> ApplicationLog uses its own _DEFAULT_MAX_BYTES (10 MB).
+        self.log: ApplicationLog = (
+            ApplicationLog(log_path)
+            if max_bytes is None
+            else ApplicationLog(log_path, max_bytes=max_bytes)
+        )
 
     def apply_lesson(
         self, lesson_title: str, success: bool, time_saved: int, context: str

@@ -18,7 +18,8 @@ Design notes (see spec frontmatter ``assumptions``):
 - ``apply`` gives ``time_saved`` / ``context`` sensible defaults so the
   acceptance-test call ``apply("Test", success=True)`` works.
 - ``review`` and ``export_metrics`` compute default output paths under the
-  store path (config-driven default paths deferred to Phase 7) and delegate
+  store path (config-driven default paths resolved in Phase 7 via
+  ``leafs.utils.load_config``) and delegate
   to the subsystem that owns the write -- dir creation is the subsystem's
   responsibility.
 """
@@ -78,7 +79,13 @@ class leaFS:
         )
 
         self.store: LessonStore = LessonStore(self.store_path)
-        self.tracker: LessonTracker = LessonTracker(self.store, self.log_path)
+        log_cfg = self.config.get("log", {})
+        configured_max_bytes = log_cfg.get("max_bytes")
+        self.tracker: LessonTracker = LessonTracker(
+            self.store,
+            self.log_path,
+            max_bytes=configured_max_bytes,
+        )
         self.reviewer: LessonReviewer = LessonReviewer(self.store)
         self.metrics: MetricsCollector = MetricsCollector(self.store)
 
