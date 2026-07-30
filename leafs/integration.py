@@ -205,6 +205,17 @@ class leaFS:
         retriever = TemporalRetriever(self.journal, budget=budget)
         return retriever.context(active_domains=active_domains)
 
+    def recall(self, query: str, cap: int = 96,
+               active_domains: Optional[list] = None) -> list[dict]:
+        """On-demand search over the temporal journal (seeds it first if empty)."""
+        from leafs.recall import recall as _recall
+        if self.journal is None or len(self.journal) == 0:
+            if self.journal is None:
+                self.journal = MemoryJournal(os.path.join(self.store_path, "journal"))
+            if len(self.journal) == 0:
+                self.journal.seed_from_lessons(self.store.get_all_lessons())
+        return _recall(self.journal, query, active_domains=active_domains, cap=cap)
+
     # ------------------------------------------------------------------
     # review / metrics
     # ------------------------------------------------------------------

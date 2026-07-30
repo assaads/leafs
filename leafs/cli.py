@@ -110,6 +110,13 @@ def _build_parser(config: Optional[dict] = None) -> argparse.ArgumentParser:
     )
     p_search.add_argument("query", help="search query")
 
+    # recall ------------------------------------------------------------
+    p_recall = sub.add_parser(
+        "recall", parents=[common], help="on-demand search over the temporal journal"
+    )
+    p_recall.add_argument("query", help="search terms (text/tags)")
+    p_recall.add_argument("--cap", type=int, default=96, help="max results")
+
     # list --------------------------------------------------------------
     sub.add_parser("list", parents=[common], help="list all lesson titles")
 
@@ -196,6 +203,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             results = results[:max_search]
             for lesson in results:
                 print(lesson.title)
+            return 0
+
+        if cmd == "recall":
+            for hit in fs.recall(args.query, cap=args.cap):
+                print(f"[#{hit.get('i')}] {hit.get('text','')}")
             return 0
 
         if cmd == "list":
