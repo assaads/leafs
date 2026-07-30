@@ -56,6 +56,17 @@ class TestCandidatePairs(unittest.TestCase):
     def test_empty_input(self) -> None:
         self.assertEqual(candidate_pairs([], bands=32), set())
 
+    def test_uneven_num_perm_uses_all_components(self) -> None:
+        # num_perm=10, bands=6 -> 10 is not divisible by 6. The old code used
+        # rows = 10//6 = 1 and covered only indices 0-5, SILENTLY dropping
+        # indices 6-9. Two sigs that differ in [0:8] but match in [8:10] must
+        # collide (band 5 = [8:10] matches) -- the old code missed this because
+        # it never banded the trailing components. #10.
+        sig_a = (1, 2, 3, 4, 5, 6, 7, 8, 9, 9)
+        sig_b = (8, 7, 6, 5, 4, 3, 2, 1, 9, 9)  # differ in [0:8], match in [8:10]
+        cands = candidate_pairs([sig_a, sig_b], bands=6)
+        self.assertIn((0, 1), cands)
+
 
 if __name__ == "__main__":
     unittest.main()

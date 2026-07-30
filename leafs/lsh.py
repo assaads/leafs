@@ -108,22 +108,25 @@ def candidate_pairs(
 ) -> set[tuple[int, int]]:
     """Return the set of (i, j) candidate pairs (i < j) sharing an LSH bucket.
 
-    Splits each signature into ``bands`` equal bands; two docs are candidates if
-    they share the same band-slice in any band. Signatures shorter than
-    ``bands`` fall back to a single band (the whole signature). Empty input →
-    empty set.
+    Partitions each signature into ``bands`` contiguous, as-even-as-possible
+    slices; two docs are candidates if they share the same slice in any band.
+    Every component lands in exactly one band (no trailing drop when num_perm
+    isn't divisible by bands; review #10). Empty input → empty set.
     """
     if not signatures:
         return set()
     num_perm = len(signatures[0])
-    rows = max(1, num_perm // bands)
+    # Boundaries that partition [0, num_perm) into ``bands`` contiguous, as-
+    # even-as-possible slices so EVERY component lands in exactly one band.
+    # For the default 128/32 this is identical to fixed rows=4. (review #10)
+    boundaries = [round(b * num_perm / bands) for b in range(bands + 1)]
     buckets: dict[tuple[int, int], list[int]] = {}
     for doc_idx, sig in enumerate(signatures):
         for b in range(bands):
-            start = b * rows
-            if start >= num_perm:
-                break
-            slice_ = sig[start : start + rows]
+            start, end = boundaries[b], boundaries[b + 1]
+            if end <= start:
+                continue  # degenerate (more bands than perms): empty band
+            slice_ = sig[start:end]
             key = (b, hash(slice_))
             buckets.setdefault(key, []).append(doc_idx)
 
