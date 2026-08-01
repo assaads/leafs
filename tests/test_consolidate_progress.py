@@ -1,4 +1,5 @@
 """Tests for consolidation progress logging (Issue 8)."""
+import re
 import sys
 from pathlib import Path
 
@@ -24,8 +25,8 @@ def test_progress_logs_when_queue_drains(tmp_path, capsys, monkeypatch):
     )
     consolidate.run_consolidation()
     err = capsys.readouterr().err
-    assert "consolidated" in err.lower() or "moved" in err.lower()
-    assert "3" in err
+    # Tightened: assert the well-formed progress line, not just a stray "3".
+    assert re.search(r"\[leafs\] consolidated 3 pending learning\(s\)", err), err
 
 
 def test_progress_silent_on_empty_queue(tmp_path, capsys, monkeypatch):

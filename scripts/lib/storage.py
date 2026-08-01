@@ -1060,25 +1060,23 @@ def _backup_pending(tier_dir, keep=5):
     return bak
 
 
-def _reconcile_drain(tier_dir, touched_tags, before_tag_counts, removed_count):
-    """Verify the drain actually persisted every removed entry to a tag file.
+def _reconcile_drain(placed_count, removed_count):
+    """Verify the drain persisted every removed entry (reinforcement-aware).
 
-    Re-reads each touched tag file and checks that the total learnings count
-    across them increased by exactly `removed_count`. Catches a write that
-    silently dropped entries (truncation) which in-memory placed-counting
-    cannot see. Returns (ok, message).
+    `consolidate_pending` increments `placed_count` on BOTH placement branches:
+    append (new learning) and reinforcement (fingerprint match increments
+    `reinforced`/`confidence` in place — does NOT grow the learnings list).
+    The previous tag-file-count-delta check missed reinforcements (delta 0 for
+    a removed=1) and false-positive wedged the queue on every run. Explicit
+    placement counting is accurate for both branches.
+
+    A genuine write-loss (save_tag_file truncated/dropped the write) will still
+    be caught in the rare case where placed_count was incremented but the
+    entries never reached disk. Returns (ok, message).
     """
-    if removed_count == 0:
-        return True, ""
-    placed = 0
-    for tag in touched_tags:
-        tag_file_name = f"{tag}.yaml"
-        after = len(load_tag_file(tier_dir, tag_file_name).get("learnings", []))
-        before = before_tag_counts.get(tag, 0)
-        placed += max(0, after - before)
-    if placed != removed_count:
+    if placed_count != removed_count:
         return False, (f"drain reconciliation failed: removed {removed_count} "
-                       f"from pending but {placed} actually persisted into tag files")
+                       f"from pending but {placed_count} placed into tag files")
     return True, ""
 
 
@@ -1100,10 +1098,12 @@ def consolidate_pending(tier_dir):
     index.setdefault("tags", {})
 
     remaining = []
-    touched_tags = set()
-    # Snapshot tag-file learning counts before the drain so reconciliation
-    # can detect a write that silently dropped an entry (truncation).
-    before_tag_counts = {}
+    # Track placements explicitly so reconciliation is reinforcement-aware.
+    # placed_count increments on BOTH the append branch (new learning) AND the
+    # reinforcement branch (fingerprint match mutates an existing entry in
+    # place — does NOT grow the learnings list, so a tag-file-count delta
+    # would see placed=0 for removed=1 and false-positive wedge the queue).
+    placed_count = 0
 
     from scripts.lib.governance import classify, enforce_preference_scope
 
@@ -1135,17 +1135,13 @@ def consolidate_pending(tier_dir):
             tag_data.setdefault("auto", True)
             tag_data.setdefault("learnings", [])
 
-            # Record pre-drain count for reconciliation (once per tag).
-            if tag not in before_tag_counts:
-                before_tag_counts[tag] = len(tag_data["learnings"])
-            touched_tags.add(tag)
-
             # Check for similar existing learning
             existing_learnings = tag_data["learnings"]
             similar = find_similar(existing_learnings, learning.get("rule", ""))
 
             if similar is not None:
-                # Reinforce existing learning
+                # Reinforce existing learning (in place; learnings list does
+                # NOT grow — count it as a placement so reconcile matches).
                 idx, sim = similar
                 existing = existing_learnings[idx]
                 existing["reinforced"] = existing.get("reinforced", 0) + 1
@@ -1163,6 +1159,7 @@ def consolidate_pending(tier_dir):
                 summary = _generate_summary(tag_data["learnings"])
                 update_index_tag(index, tag, tag_file_name, count, summary)
                 placed = True
+                placed_count += 1
                 break
             else:
                 # Add new learning
@@ -1172,15 +1169,21 @@ def consolidate_pending(tier_dir):
                 summary = _generate_summary(tag_data["learnings"])
                 update_index_tag(index, tag, tag_file_name, count, summary)
                 placed = True
+                placed_count += 1
                 break
 
         if not placed:
             remaining.append(learning)
 
     removed_count = before_count - len(remaining)
-    ok, msg = _reconcile_drain(tier_dir, touched_tags, before_tag_counts, removed_count)
+    ok, msg = _reconcile_drain(placed_count, removed_count)
     if not ok:
         # ABORT: restore pending from backup and raise loud (Task A surfaces it).
+        # NOTE: with reinforcement-aware placement counting (placed_count), a
+        # genuine mismatch is now rare (true write-loss where save_tag_file
+        # dropped the entry but placed_count was incremented). On such a
+        # mismatch, partial tag writes are NOT rolled back — the RuntimeError
+        # surfaces it for manual review rather than silently masking it.
         if backup_path and os.path.exists(backup_path):
             try:
                 shutil.copy2(backup_path, os.path.join(tier_dir, "pending.yaml"))

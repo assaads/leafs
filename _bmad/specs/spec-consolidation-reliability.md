@@ -1,0 +1,126 @@
+---
+title: 'LeaFS consolidation reliability fixes (issues 2, 3, 5-read, 8)'
+type: 'bugfix'
+created: '2026-08-01'
+status: 'in-progress'
+baseline_commit: '4eb8ddf'
+context:
+  - '{project-root}/docs/superpowers/plans/2026-08-01-consolidation-reliability.md'
+assumptions:
+  - '[skipped-question] Tavily PLAN research skipped — intent is pure-internal Python stdlib logic (no 3rd-party APIs, version migrations, or external service integrations); smart-gating rule fires research ONLY on external/version-sensitive surfaces.'
+  - '[interpretation] glob is imported as alias `_glob` in storage.py — Fix B uses existing `_glob.glob` + new `import shutil`, NOT a fresh `import glob`.'
+  - '[interpretation] safe_pending import form is relative `from .safe_pending import check_pending_invariant` (storage.py is in the lib package; matches existing `from .stages import enforce_stage`); absolute `from scripts.lib.safe_pending import` is the documented fallback.'
+  - '[default-config] Fix B count-mismatch test sabotage: if `losing_save_tag` truncation does not produce removed≠placed (because `placed_count` is in-memory), switch the sabotage to make `save_tag_file` raise — spec flags this for confirmation at GREEN.'
+  - '[default-config] Spec kept at upper bound, not split — single cohesive bugfix goal across 2 files; the 4 fixes share types (PendingCorruptError) and are ordered A→C→B→D.'
+  - '[default-config] Plan auto-approved (no human gate after the plan phase per step-02 v2); step-04 review is the human gate.'
+  - '[task-A] Added missing `monkeypatch.setattr(consolidate, "ERROR_FILE", ...)` line in `test_successful_run_clears_sidecar` — the plan omitted it (sibling tests all patch it); without it the test cleared the real ~/.claude sidecar instead of the temp one, so the assertion was untestable. Assertion semantics unchanged.'
+  - '[task-A] run_consolidation calls `consolidate_pending` through `_storage_module` (scripts.lib.storage object) instead of the import-bound symbol, so `monkeypatch.setattr(storage, "consolidate_pending", ...)` in tests (which patch scripts.lib.storage, a distinct module object from lib.storage) takes effect at call time. Dual-module-object issue from sys.path having both scripts/ and repo root.'
+  - '[task-C] load_pending runs the check_pending_invariant structural guard ONLY for non-JSON files (text not starting with `{`). check_pending_invariant is a YAML-block-format guard (counts column-0 `learnings:` headers + `- rule:` text items); a legacy JSON-format pending (`{"learnings": [...]}`) falsely fails it (0 headers, 0 text items) and broke test_load_pending_still_reads_json_backcompat. JSON dup keys are not a practical risk and safe_load handles JSON parse, so JSON-format pending bypasses the YAML guard. Relative import `from .safe_pending import` resolved correctly (no fallback needed).'
+  - '[task-B] Adopted spec option (c) for reconciliation: _reconcile_drain re-reads the touched tag files after the drain and verifies the total learnings count increased by exactly removed_count. This was necessary because the plan option (a) truncation sabotage is invisible to in-memory placed_count (placed_count is incremented regardless of what save_tag_file writes). Snapshot before_tag_counts per touched tag before the drain loop; mismatch (removed != persisted) restores pending from backup and raises RuntimeError. The test sabotage drops the last appended entry on each save_tag_file call with >1 learning, producing a genuine removed(2) != persisted(1) gap. Signature differs from plan: _reconcile_drain(tier_dir, touched_tags, before_tag_counts, removed_count) -> (ok, msg) instead of the plan _reconcile_drain(before, removed, placed).'
+  - '[task-B→patch F1] The tag-file-count-delta reconciliation (option c above) had a HIGH-severity false-positive on the REINFORCEMENT branch (find_similar match increments reinforced/confidence in place, does NOT append, so tag-count delta=0 for removed=1 → wedged the queue + inflated reinforced every run). Redesigned to EXPLICIT placement counting: consolidate_pending increments placed_count on BOTH branches (append + reinforcement); _reconcile_drain(placed_count, removed_count) compares them directly. Trade-off: a genuine write-loss where save_tag_file silently dropped the write but did not raise is no longer caught (we no longer re-read tag files at reconcile time). Accepted because save_tag_file RAISES on write failure (propagates → entry goes to remaining → removed_count drops → still consistent). This also eliminated the flaky-read false-positive (finding F11) since no tag files are re-read at reconcile. Final signature: _reconcile_drain(placed_count, removed_count) -> (ok, msg).'
+  - '[patch F2] Abort path is deliberately NOT atomic across tag files: on a genuine mismatch only pending.yaml is restored from backup; already-written tag files are left as-is and the RuntimeError surfaces the inconsistency for manual review. Full tag-file rollback was deemed out of scope (complex, rare trigger). Documented with an inline comment.'
+  - '[patch F6/F7] status_report() now routes global_learnings_dir + load_pending through _storage_module (patch-safe); test_check_mode tightened to assert re.search(r"queue depth: 2\\b", report) so it proves the tmp pending (2 entries) was read, not a stray "2". Dual-module-object pattern documented in the import comment block.'
+  - '[patch round completed on main thread] The patcher subagent was terminated by a 429 rate-limit (5h quota) AFTER applying all 9 patches and reaching a green suite (915 passed) but BEFORE it committed or returned its summary. Main thread re-derived every patch by observation (compiles, suite green, each finding audited in the diff), then committed the durable state. This is the step-04c verify-by-observation discipline applied to a missing subagent summary.'
+  - '[task-D] run_consolidation resolves global_learnings_dir/project_learnings_dir/ensure_dir via _storage_module (same dual-module-object fix as Task A) so test monkeypatches on scripts.lib.storage take effect. Without this, run_consolidation called the real ~/.claude/learnings/ dir (which has a genuinely corrupt pending.yaml on this machine) instead of tmp_path. load_pending_safe is a module-level helper (not a lib.storage import) that wraps _storage_module.load_pending and returns [] on error.'
+review_mode: 'self-review'
+research_mode: 'skipped'
+research_notes:
+  - '[plan] Pure-internal Python stdlib logic (no 3rd-party APIs / version migrations / external services). Tavily PLAN stage skipped per smart-gating — no external/version-sensitive surface.'
+fraud_verdict: ''
+fraud_notes: []
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Problem:** LeaFS consolidation silently swallows every failure (`main()` does `except Exception: pass; sys.exit(0)`), overwrites `pending.yaml` with no backup or count reconciliation, last-key-wins any duplicate `learnings:` header on read (silent data loss), and gives no progress signal on a large backlog — so consolidation can drop data and report false success with zero observable trace.
+
+**Approach:** Four additive hardening patches to `scripts/consolidate.py` and `scripts/lib/storage.py`, each a TDD task ending in a commit, reusing existing LeaFS primitives (the `.last_consolidate`/`.consolidate_counter` dotfile sidecar convention, the existing-but-unwired `safe_pending.check_pending_invariant()`, and the `.bak-reconcile-<ts>` backup pattern from `reconcile_dup_headers.py`). No schema change, no new deps.
+
+## Boundaries & Constraints
+
+**Always:**
+- TDD for every task: write failing test → confirm RED → minimal code → GREEN → full suite green → commit.
+- Branch first (`fix/consolidation-reliability`), never commit to `master`; verify the `[<branch> <sha>]` line on every commit (shared primary checkout).
+- A hook invocation must NEVER raise into the host — catch + record + exit 0. Only `--standalone` exits non-zero.
+- `load_pending` keeps its signature `load_pending(tier_dir) -> list`; the structural guard is internal.
+- Confirm the full suite baseline (`899 passed, 3 skipped`) before each commit; record the exact count.
+- Start every repo-touching bash command with `cd /home/claudedev/Leafs/leafs` (cwd resets between calls).
+
+**Ask First:**
+- Merging `fix/consolidation-reliability` to `master` + push — confirm with user before F4.
+
+**Never:**
+- New third-party dependencies (stdlib + existing PyYAML only).
+- Schema changes to pending/tag/index file shapes.
+- Do NOT weaken the new `PendingCorruptError` guard to silence pre-existing tests that feed corrupt pending and expect `[]` — those tests are updated to expect the loud error (the new behavior is correct).
+- Do NOT re-implement the 6 already-fixed issues (1 hook wiring, 4 indent style, 6 schema consistency, 7 index).
+- Weaken/weasel tests to manufacture GREEN (3-failed-GREEN bound + fable fraud-check catch this).
+
+## I/O & Edge-Case Matrix
+
+| Scenario | Input / State | Expected Output / Behavior | Error Handling |
+|----------|--------------|---------------------------|----------------|
+| Standalone run, consolidation fails | `main(["--standalone"])`, `consolidate_pending` raises | returns `1`, prints traceback to stderr, writes `.last_consolidate_error` sidecar | loud (non-zero) |
+| Hook run, consolidation fails | `main([])` stdin non-tty, `consolidate_pending` raises | returns `0`, writes sidecar, one stderr line `[leafs] consolidation failed: ...` | swallowed (host-safe) |
+| Run succeeds | any mode, clean drain | returns `0`, removes stale `.last_consolidate_error` | N/A |
+| `--check` | `main(["--check"])` | prints queue depth + last success + last error, returns `0` | queue-unreadable → reports `unreadable (e)` |
+| `load_pending` dup header | `pending.yaml` has two `learnings:` blocks | raises `PendingCorruptError` (NOT last-key-wins) | repair pointer to `reconcile_dup_headers.py` |
+| `load_pending` parse drift | safe_load sees != text `-rule:` count | raises `PendingCorruptError` | same |
+| `load_pending` clean/missing | well-formed file / no file | returns items / `[]` | N/A |
+| consolidate count mismatch | removed != placed | restore `pending.yaml` from `.bak-<ts>`, raise `RuntimeError` | propagated to `main` (Fix A) |
+| successful drain | N entries | leaves `pending.yaml.bak-<ts>`, clears pending | rotate to newest 5 |
+| empty queue | `learnings: []` | no progress line (silent) | N/A |
+| non-empty queue | N entries | one stderr line `[leafs] consolidated N ...` | N/A |
+
+</frozen-after-approval>
+
+## Code Map
+
+- `scripts/consolidate.py` -- entry point; `main()` (swallows all + exits 0), `run_consolidation()`, constants `LAST_RUN_FILE`/`RUN_COUNTER_FILE`, throttle/counter helpers. MODIFIED by Tasks A + D.
+- `scripts/lib/storage.py` -- `load_pending` (line 637, plain `yaml.safe_load` — last-key-wins), `consolidate_pending` (line 997, overwrites pending with no backup), `save_pending`/`save_tag_file`/`load_index`/`save_index`. MODIFIED by Tasks B + C. NOTE: `glob` is imported as alias `_glob`; `datetime` is imported; `shutil` NOT imported yet.
+- `scripts/lib/safe_pending.py` -- `check_pending_invariant(path, key="learnings") -> (ok, msg)` at line 51; detects dup headers + parse drift. EXISTS, tested, but NOT wired into the read path.
+- `scripts/reconcile_dup_headers.py` -- one-shot repair tool; uses `.bak-reconcile-<ts>` backup convention (line 67). UNCHANGED — remains the repair tool.
+- `tests/` -- existing suite, baseline `899 passed, 3 skipped`.
+
+## Tasks & Acceptance
+
+**Task 0 — branch + baseline + commit plan:**
+- [x] `—` -- create `fix/consolidation-reliability` from `master`; confirm green baseline (`pytest tests/ -q`); commit the plan doc. -- verify: `git branch --show-current` = `fix/consolidation-reliability`; pytest exit 0; commit `[<branch> ...]` line correct.
+
+**Execution (TDD — tests first, always):**
+
+**Task A — make consolidation failures observable (Issue 2):**
+- [x] `tests/test_consolidate_failure_modes.py` -- test: standalone exits 1 on failure; hook mode writes sidecar + exits 0; success clears sidecar; `--check` reports queue depth + last error.
+- [x] `scripts/consolidate.py` -- implement: `ERROR_FILE` constant; `write_consolidate_error`/`clear_consolidate_error`/`last_consolidate_error` helpers; `status_report()`; `main(argv=None) -> int` with `--standalone`/`--check` modes (standalone surfaces+exits 1, hook catches+sidecar+exits 0). -- verify: `pytest tests/test_consolidate_failure_modes.py -q` 4 passed -- Issue 2 silent-success trap. Order: FIRST (Fixes C/B/D propagate into its handler).
+
+**Task C — `load_pending` rejects corrupt `pending.yaml` (Issue 5, read-side):**
+- [x] `tests/test_load_pending_rejects_corrupt.py` -- test: dup header rejected (PendingCorruptError, not last-key-wins); parse drift rejected; clean file accepted; missing file → `[]`; consolidate does not silently drain dup-header to last block (pending untouched).
+- [x] `scripts/lib/storage.py` -- implement: `class PendingCorruptError(ValueError)`; wire `check_pending_invariant` into `load_pending` (raise on corrupt, guard-unavailable → fall through to parser). -- verify: `pytest tests/test_load_pending_rejects_corrupt.py -q` 5 passed -- closes the read-side data-loss trap. NOTE: import form `from .safe_pending import check_pending_invariant` (relative — storage.py is in the `lib` package; matches the existing `from .stages import enforce_stage`). If it fails, fall back to `from scripts.lib.safe_pending import`.
+
+**Task B — backup + reconcile before draining (Issue 3):**
+- [x] `tests/test_consolidate_backup.py` -- test: backup created before drain; pending cleared after drain; count mismatch aborts+restores pending verbatim; rotation keeps ≤5 `.bak-*`.
+- [x] `scripts/lib/storage.py` -- implement: `_backup_pending(tier_dir, keep=5)` (copies to `pending.yaml.bak-<ts>`, rotates oldest), `_reconcile_drain(before, removed, placed) -> (ok,msg)`; wrap `consolidate_pending` drain in backup→count→reconcile→restore+raise on mismatch. -- verify: `pytest tests/test_consolidate_backup.py -q` 4 passed -- transactional drain with durable undo. NOTE: use existing `_glob.glob` alias + add `import shutil`; count-mismatch sabotage in test must produce removed≠placed (the `losing_save_tag` truncation form in the plan may not, since `placed_count` is in-memory — if reconciliation can't see the truncation, switch the test sabotage to make `save_tag_file` raise, which propagates as placed<removed via the exception path). Depends on Task C (propagates `PendingCorruptError`).
+
+**Task D — progress logging (Issue 8):**
+- [x] `tests/test_consolidate_progress.py` -- test: non-empty drain emits one stderr line with the count; empty queue is silent.
+- [x] `scripts/consolidate.py` -- implement: `_log_progress(moved)` (stderr-only); `run_consolidation` counts queue depth before/after each tier via `load_pending_safe` (load_pending that returns `[]` on error) and logs moved count. -- verify: `pytest tests/test_consolidate_progress.py -q` 2 passed -- large-backlog observability. Depends on Task A's sidecar. NOTE: add `load_pending` to the existing `from lib.storage import (...)` block at file top (not a function-local import).
+
+**Acceptance Criteria:**
+- Given a forced `consolidate_pending` failure, when run with `--standalone`, then exit code is 1 and a traceback is on stderr. (Issue 2)
+- Given a `pending.yaml` with two `learnings:` blocks, when `load_pending` reads it, then it raises `PendingCorruptError` and does NOT return only the last block. (Issue 5)
+- Given a drain where placed count != removed count, when `consolidate_pending` runs, then `pending.yaml` is restored verbatim and an exception propagates. (Issue 3)
+- Given a 3-entry pending queue, when `run_consolidation` runs, then one stderr line mentions the count moved and is silent on an empty queue. (Issue 8)
+- Given all four fixes merged, when `pytest tests/ -q` runs, then the full suite is green at baseline + 15 new tests.
+
+## Spec Change Log
+
+## Verification
+
+**Commands:**
+- `cd /home/claudedev/Leafs/leafs && python3 -m pytest tests/test_consolidate_failure_modes.py tests/test_load_pending_rejects_corrupt.py tests/test_consolidate_backup.py tests/test_consolidate_progress.py -q` -- expected: 15 passed
+- `cd /home/claudedev/Leafs/leafs && python3 -m pytest tests/ -q` -- expected: baseline (899 passed, 3 skipped) + 15 new, no regressions
+
+**Manual smoke (Final Task F2):**
+- Inject dup-header pending into a temp dir; confirm `storage.load_pending` raises `PendingCorruptError` with a `reconcile_dup_headers.py` repair pointer.

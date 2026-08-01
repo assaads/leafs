@@ -83,3 +83,27 @@ Four issues surfaced by adversarial self-review, classified `defer` (not caused 
 
 - **classify_signal crashes on non-string input** (`scripts/lib/rewards.py:101`): `classify_signal(123)` raises TypeError (the `if not text` guard passes truthy ints, then `p.search(int)` fails). Defensive gap only — all current callers pass str (user-message text). Add `isinstance(text, str)` guard if a non-str caller appears.
 - **format_warning KeyError on partial dicts** (`scripts/lib/pre_task_gate.py:100`): indexes `item['rule']`/`item['reason']` directly. Only reachable via score_risk output (always sets both); use `.get(..., '')` if a future caller passes partial dicts.
+
+---
+
+# Deferred Work — consolidation-reliability run (2026-08-01)
+
+Items triaged as `defer` during the step-03b same-model adversarial self-review of
+`spec-consolidation-reliability.md`. Pre-existing issues amplified by this change,
+or genuine future enhancements. Surfaced again at step-05.
+
+## CR-D1 — JSON-format pending dup-key bypass [low]
+`load_pending` skips `check_pending_invariant` for any file starting with `{`
+(the guard is YAML-block-format-only). A JSON-format `pending.yaml` with duplicate
+top-level `learnings` keys would undergo the same last-key-wins silent data loss
+the guard prevents for YAML. Accepted as a residual risk: JSON pending is a legacy
+format, JSON dup-keys are not a practical corruption vector, and the implementer
+logged it as an explicit design decision. Future: extend `check_pending_invariant`
+to detect JSON dup-keys (PyYAML duplicate-key detection or a JSON-aware scanner).
+
+## CR-D2 — `_generate_summary` O(N*k) per-append in consolidate_pending [low]
+For each pending learning, the loop calls `save_tag_file` + `_generate_summary`
+(iterates all learnings in the tag) on every append/reinforce. Draining N entries
+into one tag is O(N*k) where k is the growing tag size. Pre-existing perf shape
+(not introduced by this change); queue sizes are small in practice. Future: batch
+the drain (compute the final tag list once, save+summarize once per tag).

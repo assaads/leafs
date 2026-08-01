@@ -1,5 +1,6 @@
 """Tests for consolidate.py failure observability (Issue 2)."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -86,5 +87,9 @@ def test_check_mode_reports_queue_depth_and_last_error(tmp_path, monkeypatch):
     _make_pending(tmp_path, [{"rule": "a"}, {"rule": "b"}])
     Path(tmp_path / ".last_consolidate_error").write_text("boom")
     report = consolidate.status_report()
-    assert "queue depth" in report.lower() or "2" in report
+    # Tightened: assert BOTH the label AND the depth "2" — proves the patched
+    # _storage_module path read the tmp pending (2 entries), not the real
+    # ~/.claude/learnings or a stray "2" elsewhere.
+    assert "queue depth" in report.lower(), report
+    assert re.search(r"queue depth: 2\b", report), report
     assert "boom" in report

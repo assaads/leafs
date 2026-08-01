@@ -27,10 +27,13 @@ from lib.storage import (
     consolidate_pending,
     run_decay,
 )
-# Import the storage module object too, so test monkeypatches on
-# `storage.consolidate_pending` (via `from scripts.lib import storage`) take
-# effect at call time. Without this, lib.storage and scripts.lib.storage load
-# as two distinct module objects and the patch is invisible to run_consolidation.
+# NOTE: the top-level names above are deliberately used only at call sites that
+# tests do NOT monkeypatch (e.g. run_decay). Any call site whose behavior a
+# test patches via `monkeypatch.setattr(storage, ...)` on scripts.lib.storage
+# MUST route through `_storage_module` below — lib.storage and
+# scripts.lib.storage load as two distinct module objects (sys.path has both
+# scripts/ and repo root), so the top-level import is invisible to such
+# patches. status_report and run_consolidation both route this way.
 from scripts.lib import storage as _storage_module
 
 # ---------------------------------------------------------------------------
@@ -130,11 +133,15 @@ def last_consolidate_error():
 
 def status_report():
     """Human-readable queue depth + last-success + last error (Issue 2 --check)."""
-    from lib.storage import load_pending
+    # Route dir + load_pending through _storage_module (scripts.lib.storage
+    # object) so test monkeypatches on scripts.lib.storage take effect at call
+    # time — the top-level `global_learnings_dir` import above is a different
+    # module object (lib.storage) and is invisible to those patches. See the
+    # dual-module-object note at the top of this file.
     parts = []
     try:
-        gdir = global_learnings_dir()
-        depth = len(load_pending(gdir))
+        gdir = _storage_module.global_learnings_dir()
+        depth = len(_storage_module.load_pending(gdir))
         parts.append(f"queue depth: {depth} (global)")
     except Exception as e:
         parts.append(f"queue depth: unreadable ({e})")
