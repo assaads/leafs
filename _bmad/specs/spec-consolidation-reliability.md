@@ -2,7 +2,7 @@
 title: 'LeaFS consolidation reliability fixes (issues 2, 3, 5-read, 8)'
 type: 'bugfix'
 created: '2026-08-01'
-status: 'in-review'
+status: 'done'
 baseline_commit: '4eb8ddf'
 context:
   - '{project-root}/docs/superpowers/plans/2026-08-01-consolidation-reliability.md'
@@ -31,8 +31,14 @@ review_mode: 'self-review'
 research_mode: 'skipped'
 research_notes:
   - '[plan] Pure-internal Python stdlib logic (no 3rd-party APIs / version migrations / external services). Tavily PLAN stage skipped per smart-gating — no external/version-sensitive surface.'
-fraud_verdict: ''
-fraud_notes: []
+fraud_verdict: 'VERIFIED'
+fraud_notes:
+  - 'Full suite re-run fresh on main thread: 919 passed, 3 skipped (baseline 899 + 20 new). Observed, not restated.'
+  - 'Linchpin F1 regression test (test_reinforcement_drains_without_false_mismatch) proven genuine via throwaway-worktree at pre-fix commit f7feb58: it FAILS with the exact predicted error ("drain reconciliation failed: removed 1 from pending but 0 actually persisted") and PASSES post-fix. Not theatrical.'
+  - 'Step-04 guard-boundary bugs (empty/whitespace/BOM false-raise) empirically re-verified FIXED by observation: empty→[], whitespace→[], BOM-valid→loads, learnings:[]→[], dup-header→raises.'
+  - 'Weakened-test scan: 2 grep hits both confirmed false positives — (1) a comment describing SystemExit/BaseException, (2) print(status_report()) which is the intended --check output. No assert true / .skip / deleted-assertion patterns.'
+  - 'AC coverage: every Issue (2/3/5-read/8) has multiple asserting tests; all 4 new test files assert substantively (tight regex / exact-empty / state comparisons).'
+  - 'No production debris (no debug print/pdb/breakpoint in scripts/); throwaway /tmp/leafs-prefix worktree removed after the F1 proof. Commit lineage verified: all 6 commits on fix/consolidation-reliability, none on master.'
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
@@ -129,3 +135,54 @@ fraud_notes: []
 
 **Manual smoke (Final Task F2):**
 - Inject dup-header pending into a temp dir; confirm `storage.load_pending` raises `PendingCorruptError` with a `reconcile_dup_headers.py` repair pointer.
+
+## Suggested Review Order
+
+**Failure observability (Issue 2 — the entry point)**
+
+- The two-mode entry point: standalone surfaces failures (exit 1 + traceback), hook catches+records+exits 0.
+  [`consolidate.py:245`](../../scripts/consolidate.py#L245)
+
+- The error sidecar write/clear/read helpers + `--check` status report (queue depth + last error).
+  [`consolidate.py:134`](../../scripts/consolidate.py#L134)
+
+- The dual-module-object pattern that makes test monkeypatches take effect (read the comment).
+  [`consolidate.py:37`](../../scripts/consolidate.py#L37)
+
+**Read-side corruption guard (Issue 5 — the data-loss trap)**
+
+- `load_pending` now refuses dup-header/parse-drift loudly instead of last-key-wins; note the empty/whitespace/BOM boundary handling.
+  [`storage.py:646`](../../scripts/lib/storage.py#L646)
+
+- The `PendingCorruptError` type + repair pointer to `reconcile_dup_headers.py`.
+  [`storage.py:24`](../../scripts/lib/storage.py#L24)
+
+**Transactional drain (Issue 3 — backup + reconcile)**
+
+- `consolidate_pending` backs up pending, counts placements on BOTH append+reinforce branches, restores on mismatch.
+  [`storage.py:1117`](../../scripts/lib/storage.py#L1117)
+
+- Reinforcement-aware reconciliation (the linchpin fix — the prior count-delta approach false-positive-wedged the queue).
+  [`storage.py:1097`](../../scripts/lib/storage.py#L1097)
+
+- Timestamped, rotated backup helper (sorts by filename stamp, not mtime).
+  [`storage.py:1063`](../../scripts/lib/storage.py#L1063)
+
+**Progress + per-tier resilience (Issue 8 + step-04 throttle fix)**
+
+- `run_consolidation` counts moved entries, logs to stderr, and wraps each tier so a failure never skips the throttle timestamp.
+  [`consolidate.py:177`](../../scripts/consolidate.py#L177)
+
+**Tests (peripheral — read last)**
+
+- The linchpin regression test (proven to fail on pre-fix code) + backup/restore/rotation.
+  [`test_consolidate_backup.py:71`](../../tests/test_consolidate_backup.py#L71)
+
+- Failure-mode tests: standalone/hook/check, incl. `--bogus` never-crashes-hook.
+  [`test_consolidate_failure_modes.py`](../../tests/test_consolidate_failure_modes.py)
+
+- Corrupt-rejection tests: dup header, parse drift, empty/whitespace/BOM boundaries.
+  [`test_load_pending_rejects_corrupt.py`](../../tests/test_load_pending_rejects_corrupt.py)
+
+- Progress logging (tightened assertions).
+  [`test_consolidate_progress.py`](../../tests/test_consolidate_progress.py)
