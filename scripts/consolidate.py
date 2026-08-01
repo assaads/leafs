@@ -10,13 +10,16 @@ Decay runs every 10th consolidation.
 Never crashes — all code wrapped in try/except, exits 0.
 """
 
+import argparse
 import json
 import os
 import sys
 import time
+import traceback
 
 # Add scripts dir to path for lib imports
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lib.storage import (
     global_learnings_dir,
     project_learnings_dir,
@@ -24,6 +27,11 @@ from lib.storage import (
     consolidate_pending,
     run_decay,
 )
+# Import the storage module object too, so test monkeypatches on
+# `storage.consolidate_pending` (via `from scripts.lib import storage`) take
+# effect at call time. Without this, lib.storage and scripts.lib.storage load
+# as two distinct module objects and the patch is invisible to run_consolidation.
+from scripts.lib import storage as _storage_module
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -37,6 +45,9 @@ LAST_RUN_FILE = os.path.join(
 )
 RUN_COUNTER_FILE = os.path.join(
     os.path.expanduser("~"), ".claude", "learnings", ".consolidate_counter"
+)
+ERROR_FILE = os.path.join(
+    os.path.expanduser("~"), ".claude", "learnings", ".last_consolidate_error"
 )
 
 
@@ -89,6 +100,51 @@ def is_throttled():
     return (now - last) < THROTTLE_SECONDS
 
 
+def write_consolidate_error(msg, tb=""):
+    """Record a consolidation failure to the error sidecar. Never raises."""
+    try:
+        ensure_dir(os.path.dirname(ERROR_FILE))
+        with open(ERROR_FILE, "w") as f:
+            f.write(f"{msg}\n{tb}")
+    except OSError:
+        pass
+
+
+def clear_consolidate_error():
+    """Remove a stale error sidecar after a successful run. Never raises."""
+    try:
+        if os.path.exists(ERROR_FILE):
+            os.remove(ERROR_FILE)
+    except OSError:
+        pass
+
+
+def last_consolidate_error():
+    """Return the last error text, or None if no sidecar exists."""
+    try:
+        with open(ERROR_FILE, "r") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def status_report():
+    """Human-readable queue depth + last-success + last error (Issue 2 --check)."""
+    from lib.storage import load_pending
+    parts = []
+    try:
+        gdir = global_learnings_dir()
+        depth = len(load_pending(gdir))
+        parts.append(f"queue depth: {depth} (global)")
+    except Exception as e:
+        parts.append(f"queue depth: unreadable ({e})")
+    last_ts = _read_timestamp(LAST_RUN_FILE)
+    parts.append(f"last success: {last_ts}")
+    err = last_consolidate_error()
+    parts.append(f"last error: {err if err else 'none'}")
+    return "\n".join(parts)
+
+
 # ---------------------------------------------------------------------------
 # Main consolidation
 # ---------------------------------------------------------------------------
@@ -100,12 +156,12 @@ def run_consolidation():
     # --- Global tier ---
     gdir = global_learnings_dir()
     ensure_dir(gdir)
-    consolidate_pending(gdir)
+    _storage_module.consolidate_pending(gdir)
 
     # --- Project tier (if exists) ---
     pdir = project_learnings_dir()
     if pdir:
-        consolidate_pending(pdir)
+        _storage_module.consolidate_pending(pdir)
 
     # --- Decay (every Nth run) ---
     counter = _read_counter(RUN_COUNTER_FILE) + 1
@@ -123,30 +179,50 @@ def run_consolidation():
 # Entry point
 # ---------------------------------------------------------------------------
 
-def main():
-    """Entry point. Handles hook input on stdin or standalone execution."""
+def main(argv=None):
+    """Entry point. Hook-mode swallows+records; standalone-mode surfaces failures.
+
+    Hook mode (no --standalone, stdin not a tty): protect the host's tool call —
+    catch every error, write the .last_consolidate_error sidecar, exit 0.
+    Standalone mode (--standalone OR stdin is a tty): do NOT swallow — print the
+    traceback, write the sidecar, exit 1 so a human/cron/agent sees the failure.
+    """
+    ap = argparse.ArgumentParser(description="LeaFS consolidation hook")
+    ap.add_argument("--standalone", action="store_true",
+                    help="Run standalone: surface failures (non-zero exit + traceback).")
+    ap.add_argument("--check", action="store_true",
+                    help="Print queue depth + last success + last error, then exit.")
+    args = ap.parse_args(argv)
+
+    if args.check:
+        print(status_report())
+        return 0
+
+    standalone = args.standalone or sys.stdin.isatty()
+
+    # Consume hook stdin (PostToolUse sends JSON) to avoid pipe errors.
+    if not standalone:
+        try:
+            _ = sys.stdin.read()
+        except Exception:
+            pass
+
     try:
-        # Read hook input (PostToolUse sends JSON on stdin)
-        # We don't use it, but consume it to avoid pipe errors
-        if not sys.stdin.isatty():
-            try:
-                _ = sys.stdin.read()
-            except Exception:
-                pass
-
-        # Check throttle
         if is_throttled():
-            sys.exit(0)
-
-        # Run consolidation
+            return 0
         run_consolidation()
-
-    except Exception:
-        # Never crash — swallow all errors
-        pass
-
-    sys.exit(0)
+        clear_consolidate_error()
+        return 0
+    except Exception as e:
+        tb = traceback.format_exc()
+        write_consolidate_error(f"{type(e).__name__}: {e}", tb)
+        if standalone:
+            sys.stderr.write(tb)
+            return 1
+        # Hook mode: one stderr line, but do NOT abort the host call.
+        sys.stderr.write(f"[leafs] consolidation failed: {e}\n")
+        return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
