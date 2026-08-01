@@ -19,6 +19,14 @@ import yaml  # pending.yaml is YAML; safe_load parses YAML + JSON (stdlib json.l
 from datetime import datetime, timedelta
 from pathlib import Path
 
+
+class PendingCorruptError(ValueError):
+    """pending.yaml is structurally corrupt (dup header or parse drift).
+
+    Raised by load_pending instead of silently last-key-wins-ing a duplicate
+    `learnings:` block. Users repair with `scripts/reconcile_dup_headers.py`.
+    """
+
 # ---------------------------------------------------------------------------
 # Tag detection rules
 # ---------------------------------------------------------------------------
@@ -641,11 +649,43 @@ def load_pending(tier_dir):
     JSON _read_file helper, which silently returns {} for YAML -> Bug B).
     yaml.safe_load also parses JSON, so legacy JSON pending files still read.
     Returns [] on missing/empty/unparseable.
+
+    Raises PendingCorruptError if the file has a duplicate top-level
+    `learnings:` header or parse drift (safe_load sees != text -rule: count).
+    This refuses the PyYAML last-key-wins data-loss trap (Bug A). Repair with
+    scripts/reconcile_dup_headers.py.
     """
     path = os.path.join(tier_dir, "pending.yaml")
+    if not os.path.exists(path):
+        return []
     try:
         with open(path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            text = f.read()
+    except OSError:
+        return []
+    # Structural guard BEFORE parsing-for-use: refuse corrupt input loudly.
+    # check_pending_invariant is a YAML-block-format guard (counts
+    # `learnings:` column-0 headers + `- rule:` text items). It does not apply
+    # to legacy JSON-format pending files (`{"learnings": [...]}`), which
+    # yaml.safe_load also parses; for JSON we rely on safe_load directly and
+    # only run the dup-header/drift guard on YAML text.
+    if not text.lstrip().startswith("{"):
+        try:
+            from .safe_pending import check_pending_invariant
+            ok, msg = check_pending_invariant(path)
+            if not ok:
+                raise PendingCorruptError(
+                    f"{path}: {msg}. Repair with: "
+                    f"python3 scripts/reconcile_dup_headers.py {path}"
+                )
+        except PendingCorruptError:
+            raise
+        except Exception:
+            # If the guard itself is unavailable/broken, fall through to the
+            # parser (do not hard-block on a guard failure).
+            pass
+    try:
+        data = yaml.safe_load(text)
     except (OSError, yaml.YAMLError):
         return []
     if not isinstance(data, dict):
