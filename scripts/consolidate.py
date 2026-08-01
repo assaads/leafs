@@ -145,6 +145,24 @@ def status_report():
     return "\n".join(parts)
 
 
+def _log_progress(moved):
+    """Emit one stderr line summarizing the drain. Hook-safe (stderr only)."""
+    if moved > 0:
+        sys.stderr.write(f"[leafs] consolidated {moved} pending learning(s)\n")
+
+
+def load_pending_safe(tier_dir):
+    """load_pending that returns [] on corruption instead of raising.
+
+    Used only for progress counting so a corrupt file doesn't crash the
+    hook before consolidate_pending raises into the Task A handler.
+    """
+    try:
+        return _storage_module.load_pending(tier_dir)
+    except Exception:
+        return []
+
+
 # ---------------------------------------------------------------------------
 # Main consolidation
 # ---------------------------------------------------------------------------
@@ -153,15 +171,26 @@ def run_consolidation():
     """Consolidate pending learnings in both global and project tiers."""
     now = time.time()
 
+    moved = 0
     # --- Global tier ---
-    gdir = global_learnings_dir()
-    ensure_dir(gdir)
+    # Resolve dir helpers through _storage_module so test monkeypatches on
+    # scripts.lib.storage take effect (dual-module-object issue; see import note).
+    gdir = _storage_module.global_learnings_dir()
+    _storage_module.ensure_dir(gdir)
+    before_g = len(load_pending_safe(gdir))
     _storage_module.consolidate_pending(gdir)
+    after_g = len(load_pending_safe(gdir))
+    moved += max(0, before_g - after_g)
 
     # --- Project tier (if exists) ---
-    pdir = project_learnings_dir()
+    pdir = _storage_module.project_learnings_dir()
     if pdir:
+        before_p = len(load_pending_safe(pdir))
         _storage_module.consolidate_pending(pdir)
+        after_p = len(load_pending_safe(pdir))
+        moved += max(0, before_p - after_p)
+
+    _log_progress(moved)
 
     # --- Decay (every Nth run) ---
     counter = _read_counter(RUN_COUNTER_FILE) + 1
