@@ -375,13 +375,13 @@ def propose_diff_patterns(tier_dir, min_distinct=3, now=None):
     today = now or datetime.utcnow().strftime("%Y-%m-%d")
     by_cat = {}  # fix_category -> set of distinct learning ids
     for _fname, _i, l in _all_learnings(tier_dir):
-        cat = l.get("fix_category")
+        cat = (l.get("fix_category") or "").strip()
         if not cat:
             continue
         lid = l.get("id")
         if lid is None:
             continue
-        by_cat.setdefault(cat, set()).add(lid)
+        by_cat.setdefault(cat, set()).add(str(lid))
     proposals = []
     for cat, ids in by_cat.items():
         if len(ids) >= min_distinct:

@@ -50,3 +50,30 @@ def test_counts_distinct_ids_not_duplicates(tmp_path):
         {"id": "1", "rule": "r1", "fix_category": "race-concurrency"},
     ])
     assert propose_diff_patterns(str(tmp_path)) == []
+
+
+def test_propose_diff_patterns_never_mutates_tag_file(tmp_path):
+    # AC2 (non-mutation half): calling the scanner MUST NOT alter the on-disk
+    # tag file — it proposes for human approval, never auto-applies. Re-read
+    # the file after the call and assert byte-for-byte equality with the
+    # fixture written before it.
+    tag = "backend"
+    fixture = [
+        {"id": "1", "rule": "r1", "fix_category": "null-guard"},
+        {"id": "2", "rule": "r2", "fix_category": "null-guard"},
+        {"id": "3", "rule": "r3", "fix_category": "null-guard"},
+    ]
+    _write(str(tmp_path), tag, fixture)
+    tag_path = os.path.join(str(tmp_path), f"{tag}.yaml")
+    with open(tag_path) as f:
+        before = f.read()
+
+    proposals = propose_diff_patterns(str(tmp_path))
+    assert len(proposals) == 1  # sanity: the scanner did run over the file
+
+    with open(tag_path) as f:
+        after = f.read()
+    assert before == after  # byte-for-byte unchanged
+    # And the parsed learnings list is deep-equal to the fixture.
+    with open(tag_path) as f:
+        assert json.load(f)["learnings"] == fixture

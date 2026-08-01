@@ -2,7 +2,7 @@
 title: 'Three Transferable Feedback-Loop Enhancements'
 type: 'feature'
 created: '2026-08-01'
-status: 'in-progress'
+status: 'in-review'
 baseline_commit: '5b993d1'
 context:
   - 'docs/superpowers/plans/2026-08-01-feedback-loops-from-article.md'
@@ -13,6 +13,9 @@ assumptions:
   - '[adaption] B2 detect_bug passes `tool_result + matched_signal` as classify_fix signal_text (not the regex .pattern) — matched_signal is a regex pattern string, useless as text; tool_result carries real bug keywords'
   - '[adaption] B2 null-guard test includes tool_result="adding a null check guard" so detect_bug fires (pre-existing _extract_rule returns None for bare None-checks without the word "null"; widening _extract_rule was out of scope / regression risk)'
   - '[workaround] PLAN-stage Tavily research skipped — pure stdlib, no external/version-sensitive surface'
+  - '[adaption] patcher P1 coerces learning ids to str at set-insertion (by_cat[cat].add(str(lid))) rather than a type-keyed sort key — preserves insertion-count semantics while making sorted(ids) total; proposal ids become str-typed (["1","2","3"]) which matches the existing str-id fixtures'
+  - '[adaption] patcher P4 classify_fix strips the combined string before pattern match (minimal fix) — the `^import \w+$` (re.M) pattern then matches `import json\n`.strip() == `import json`; no regex change needed'
+  - '[no-op] patcher P8 (test_diff_categories.py) needed no change — existing test_missing_import passes signal_text, and P4 strip fix did not break any existing classification test'
   - '[patch1-interpretation] _CORRECTION_CUES broadened to include direct-correction statements (won\'t work, broke(n), regression, fails/failed, wrong, mistake, error here) so a correction phrased as a question still classifies negative; standalone "wrong" added as a cue (was only "that\'s wrong") to satisfy the "wrong. can you read it again" case'
   - '[patch3-interpretation] score_risk AND _is_risk both hardened (extracted _parse_confidence/_parse_applied helpers) — _is_risk is called inside the score_risk loop so a crash there propagates; coercing junk to 0 excludes the malformed learning rather than skipping it, which matches the documented "low-conf-no-failure excluded" contract'
   - '[patch5-interpretation] scan_all silenced via early-return in run() when set(relevant_tags) <= {"patterns"} — preferred over letting score_risk filter, because patterns-only means no real relevance signal so arbitrary tag-file failures would be noise; scan_all path in _gather_relevant_learnings retained but now unreachable for patterns-only prompts'

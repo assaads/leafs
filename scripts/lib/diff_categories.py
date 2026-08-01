@@ -60,7 +60,7 @@ def classify_fix(old_string="", new_string="", tool_name="", signal_text=""):
     old_string = old_string or ""
     new_string = new_string or ""
     signal_text = signal_text or ""
-    combined = f"{signal_text} {new_string} {old_string}"
+    combined = f"{signal_text} {new_string} {old_string}".strip()
 
     for category, patterns, base in FIX_CATEGORIES:
         for pat in patterns:

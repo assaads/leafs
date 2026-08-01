@@ -63,7 +63,6 @@ _CORRECTION_CUES = [
     re.compile(r"\bdid not work\b", re.I),
     re.compile(r"\bdidn'?t work\b", re.I),
     re.compile(r"\bregression\b", re.I),
-    re.compile(r"\broke\b"),
     re.compile(r"\bbroke(?:n)?\b", re.I),
     re.compile(r"\bfails?\b", re.I),
     re.compile(r"\bfailed\b", re.I),
