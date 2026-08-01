@@ -138,7 +138,10 @@ Signals are attributed to the learnings whose tags match the current prompt
 (cap 5 per message) and adjust confidence by ±`reward_confidence_delta`
 (default 0.05, clamped 0..1). Each signal appends to the learning's
 `reward_window` (capped at 10) so `dynamic_accuracy` tracks recent
-performance. Disable with `rewards_enabled: false` in the config.
+performance. Disable with `rewards_enabled: false` in the config. Negative
+reward signals inside conversational questions are suppressed (a question like
+"actually no, can you also X?" is not a correction), per the Loop 8 caveat
+against treating a single weak signal as ground truth.
 
 ### Data Governance
 
@@ -170,6 +173,7 @@ makes six automated decisions on the learning store:
 | **Contradiction** | same tag, opposite guidance, topically similar | Flag — present both, store resolution |
 | **Refinement** | accuracy < 0.5 + confidence < 0.5 + used ≥ 3x | Flag `needs_refinement` |
 | **Pattern** | same failure_type ≥ 3x | Propose candidate pattern entry |
+| **Diff-pattern** | `fix_category` recurs across ≥3 distinct instances | Propose standing-rule entry → human review |
 | **Stale archive** | unused 30d + confidence < 0.3 | Move to `_archive.yaml` (recoverable) |
 
 Proposals land in `~/.claude/learnings/_proposals.yaml`. Every decision is
@@ -243,6 +247,7 @@ flagged for human review unless `auto_propagate: true` (default false).
 | Event | Script | Purpose |
 |-------|--------|---------|
 | `UserPromptSubmit` | `capture.py` | Detect corrections, preferences in user messages |
+| `UserPromptSubmit` | `pre_task_gate.py` | Surfaces relevant PAST-FAILURE learnings before work begins (Loop 5 upstream filter) |
 | `PostToolUse` | `consolidate.py` | Merge pending learnings into tag files |
 | `PostToolUse` (Edit/Write) | `propagate.py` | Scan for similar patterns and suggest propagation |
 | `PostToolUse` (Edit/Write) | `bug_capture.py` | Auto-capture bug fixes from code diffs |
