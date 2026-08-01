@@ -15,6 +15,7 @@ import json
 import os
 import re
 import glob as _glob
+import shutil
 import yaml  # pending.yaml is YAML; safe_load parses YAML + JSON (stdlib json.load drops YAML tiers)
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1034,19 +1035,75 @@ def _promote_uncategorized(tier_dir, index, uncategorized, idx):
     return target_tag
 
 
+def _backup_pending(tier_dir, keep=5):
+    """Snapshot pending.yaml to pending.yaml.bak-<ts>, rotate to `keep` newest.
+
+    Returns the backup path string, or None if there was no pending.yaml to
+    back up. Never raises.
+    """
+    path = os.path.join(tier_dir, "pending.yaml")
+    if not os.path.exists(path):
+        return None
+    stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+    bak = path + f".bak-{stamp}"
+    try:
+        shutil.copy2(path, bak)
+    except OSError:
+        return None
+    # Rotate: keep newest `keep`.
+    try:
+        backups = sorted(_glob.glob(path + ".bak-*"), key=os.path.getmtime)
+        for old in backups[:-keep] if keep > 0 else backups:
+            os.remove(old)
+    except OSError:
+        pass
+    return bak
+
+
+def _reconcile_drain(tier_dir, touched_tags, before_tag_counts, removed_count):
+    """Verify the drain actually persisted every removed entry to a tag file.
+
+    Re-reads each touched tag file and checks that the total learnings count
+    across them increased by exactly `removed_count`. Catches a write that
+    silently dropped entries (truncation) which in-memory placed-counting
+    cannot see. Returns (ok, message).
+    """
+    if removed_count == 0:
+        return True, ""
+    placed = 0
+    for tag in touched_tags:
+        tag_file_name = f"{tag}.yaml"
+        after = len(load_tag_file(tier_dir, tag_file_name).get("learnings", []))
+        before = before_tag_counts.get(tag, 0)
+        placed += max(0, after - before)
+    if placed != removed_count:
+        return False, (f"drain reconciliation failed: removed {removed_count} "
+                       f"from pending but {placed} actually persisted into tag files")
+    return True, ""
+
+
 def consolidate_pending(tier_dir):
     """Merge all pending learnings into appropriate tag files.
 
-    Applies deduplication and auto-promotion.
+    Applies deduplication and auto-promotion. Backs up pending.yaml before
+    draining and reconciles that entries removed from pending actually
+    persisted into tag files; on mismatch, restores pending and raises.
     """
-    pending = load_pending(tier_dir)
+    pending = load_pending(tier_dir)  # may raise PendingCorruptError (Task C)
     if not pending:
         return
+
+    before_count = len(pending)
+    backup_path = _backup_pending(tier_dir)
 
     index = load_index(tier_dir)
     index.setdefault("tags", {})
 
     remaining = []
+    touched_tags = set()
+    # Snapshot tag-file learning counts before the drain so reconciliation
+    # can detect a write that silently dropped an entry (truncation).
+    before_tag_counts = {}
 
     from scripts.lib.governance import classify, enforce_preference_scope
 
@@ -1077,6 +1134,11 @@ def consolidate_pending(tier_dir):
             tag_data.setdefault("tag", tag)
             tag_data.setdefault("auto", True)
             tag_data.setdefault("learnings", [])
+
+            # Record pre-drain count for reconciliation (once per tag).
+            if tag not in before_tag_counts:
+                before_tag_counts[tag] = len(tag_data["learnings"])
+            touched_tags.add(tag)
 
             # Check for similar existing learning
             existing_learnings = tag_data["learnings"]
@@ -1114,6 +1176,17 @@ def consolidate_pending(tier_dir):
 
         if not placed:
             remaining.append(learning)
+
+    removed_count = before_count - len(remaining)
+    ok, msg = _reconcile_drain(tier_dir, touched_tags, before_tag_counts, removed_count)
+    if not ok:
+        # ABORT: restore pending from backup and raise loud (Task A surfaces it).
+        if backup_path and os.path.exists(backup_path):
+            try:
+                shutil.copy2(backup_path, os.path.join(tier_dir, "pending.yaml"))
+            except OSError:
+                pass
+        raise RuntimeError(msg)
 
     # Save any unplaced back to pending
     save_pending(tier_dir, remaining)
