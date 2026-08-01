@@ -363,6 +363,44 @@ def propose_patterns(tier_dir, min_count=3, now=None):
     return proposals
 
 
+def propose_diff_patterns(tier_dir, min_distinct=3, now=None):
+    """When a fix_category recurs across >= min_distinct DISTINCT learnings,
+    propose a candidate standing-rule entry for human approval.
+
+    This is the article's diff-and-learn contract: count recurrence across
+    distinct *instances* (not duplicate ids), propose only after the threshold,
+    and NEVER auto-apply — the proposal lands in _proposals.yaml for review.
+    Returns proposals (does NOT mutate).
+    """
+    today = now or datetime.utcnow().strftime("%Y-%m-%d")
+    by_cat = {}  # fix_category -> set of distinct learning ids
+    for _fname, _i, l in _all_learnings(tier_dir):
+        cat = l.get("fix_category")
+        if not cat:
+            continue
+        lid = l.get("id")
+        if lid is None:
+            continue
+        by_cat.setdefault(cat, set()).add(lid)
+    proposals = []
+    for cat, ids in by_cat.items():
+        if len(ids) >= min_distinct:
+            proposals.append({
+                "type": "diff-pattern",
+                "ids": sorted(ids),
+                "reason": f"fix_category '{cat}' recurring across {len(ids)} "
+                          f"distinct instances — candidate standing rule",
+                "proposal": {
+                    "action": "create_pattern_entry",
+                    "fix_category": cat,
+                    "candidate_rule": f"Recurring {cat} fixes — review and generalize into a standing rule",
+                },
+                "severity": "info",
+                "created": today,
+            })
+    return proposals
+
+
 def run_evolution(tier_dir, now=None, archive=True, config=None):
     """Run all scanners, persist proposals + decision log, archive stale.
 
@@ -397,6 +435,13 @@ def run_evolution(tier_dir, now=None, archive=True, config=None):
         proposals += propose_patterns(
             tier_dir,
             min_count=cfg.get("evolve_pattern_min", 3), now=today)
+    except Exception:
+        pass
+    try:
+        proposals += propose_diff_patterns(
+            tier_dir,
+            min_distinct=cfg.get("evolve_diff_pattern_min_distinct", 3),
+            now=today)
     except Exception:
         pass
 
