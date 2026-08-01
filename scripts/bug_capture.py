@@ -11,6 +11,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
+from lib.diff_categories import classify_fix
 from lib.storage import (
     detect_tags,
     detect_scope,
@@ -132,6 +133,19 @@ def detect_bug(data):
     cwd = os.environ.get("PWD", "")
     scope = detect_scope(rule, project_root=cwd if cwd else None)
 
+    # Classify the fix into the shared taxonomy (Loop 2). signal_text carries
+    # the real surrounding text (tool_result + matched signal description) so
+    # the classifier sees bug keywords even when the diff alone is ambiguous.
+    fix_category = None
+    cat_result = classify_fix(
+        old_string=old_string,
+        new_string=new_string,
+        tool_name=tool_name,
+        signal_text=f"{tool_result} {matched_signal or ''}".strip(),
+    )
+    if cat_result is not None:
+        fix_category = cat_result[0]
+
     return {
         "rule": rule,
         "why": f"Bug detected via {matched_signal}" if matched_signal else "Auto-captured bug fix",
@@ -140,6 +154,7 @@ def detect_bug(data):
         "scope": scope,
         "confidence": round(best_conf, 2),
         "files": [file_path] if file_path else [],
+        "fix_category": fix_category,
     }
 
 
@@ -206,6 +221,8 @@ def _write_bug_learning(learning):
     }
     if learning.get("files"):
         entry["files"] = learning["files"]
+    if learning.get("fix_category"):
+        entry["fix_category"] = learning["fix_category"]
 
     entry["_fingerprint"] = learning_fingerprint(entry["rule"])
 
