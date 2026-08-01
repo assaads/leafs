@@ -35,17 +35,59 @@ POSITIVE_SIGNAL_PATTERNS = [
     re.compile(r"\b(?:shipped|merged|done)\b", re.I),
 ]
 
+# Conversational structures that turn a negative keyword into a question or
+# continuation rather than a correction. Matching these suppresses a spurious
+# negative reward (the article's Loop 8 caveat: don't treat one weak signal as
+# ground truth when the message is structurally not a correction).
+_QUESTION_INDICATORS = [
+    re.compile(r"\?\s*$"),                       # ends with a question mark
+    re.compile(r"\b(?:can|could|would|what|why|how|where|when|who)\b", re.I),
+    re.compile(r"\b(?:also|what about|how about)\b", re.I),
+    re.compile(r"\bno wait\b", re.I),
+    re.compile(r"\bbut what about\b", re.I),
+]
+# Direct-correction cues that OVERRIDE the conversational guard: if present,
+# this really IS a correction even if it also contains a question word.
+_CORRECTION_CUES = [
+    re.compile(r"\bthat'?s wrong\b", re.I),
+    re.compile(r"\bthat'?s not (?:right|correct)\b", re.I),
+    re.compile(r"\buse the other\b", re.I),
+    re.compile(r"\btry again\b", re.I),
+    re.compile(r"\bincorrect\b", re.I),
+]
+
+
+def is_conversational_question(text):
+    """True if the text is structurally a question/continuation, not a correction.
+
+    A message is conversational if it has a question indicator AND no direct
+    correction cue. Used to suppress false-positive negative rewards.
+    """
+    if not text:
+        return False
+    has_question = any(p.search(text) for p in _QUESTION_INDICATORS)
+    if not has_question:
+        return False
+    has_correction = any(p.search(text) for p in _CORRECTION_CUES)
+    return not has_correction
+
 
 def classify_signal(text):
     """Classify a user message as a reward signal.
 
     Returns ("positive"|"negative", weight) or None if neutral.
     Negative wins when both match (a correction containing a compliment).
+    A NEGATIVE signal inside a conversational question is suppressed (None),
+    so a question like "actually no, can you also X?" does not downweight a
+    learning (Loop 8 caveat: weak signal != ground truth).
     """
     if not text:
         return None
     has_neg = any(p.search(text) for p in NEGATIVE_SIGNAL_PATTERNS)
     has_pos = any(p.search(text) for p in POSITIVE_SIGNAL_PATTERNS)
+    if has_neg and is_conversational_question(text):
+        # Negative keyword inside a question: treat as neutral, not a correction.
+        has_neg = False
     if has_neg:
         return ("negative", 1.0)
     if has_pos:
