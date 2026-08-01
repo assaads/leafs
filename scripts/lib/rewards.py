@@ -54,6 +54,21 @@ _CORRECTION_CUES = [
     re.compile(r"\buse the other\b", re.I),
     re.compile(r"\btry again\b", re.I),
     re.compile(r"\bincorrect\b", re.I),
+    re.compile(r"\bwrong\b", re.I),
+    # Direct-correction statements co-occurring with negative keywords: these
+    # override the conversational guard so a correction phrased as a question
+    # still classifies negative (Loop 8 caveat tunes the guard, not the signal).
+    re.compile(r"\bwon'?t work\b", re.I),
+    re.compile(r"\bdoesn'?t work\b", re.I),
+    re.compile(r"\bdid not work\b", re.I),
+    re.compile(r"\bdidn'?t work\b", re.I),
+    re.compile(r"\bregression\b", re.I),
+    re.compile(r"\broke\b"),
+    re.compile(r"\bbroke(?:n)?\b", re.I),
+    re.compile(r"\bfails?\b", re.I),
+    re.compile(r"\bfailed\b", re.I),
+    re.compile(r"\berror here\b", re.I),
+    re.compile(r"\bmistake\b", re.I),
 ]
 
 

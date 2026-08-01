@@ -44,10 +44,10 @@ class TestClassifyFix:
         assert cat == "missing-import"
 
     def test_no_match_returns_none(self):
-        assert classify_fix("a = 1", "a = 2") is None or \
-               classify_fix("a = 1", "a = 2")[0] == "other-fix"
-        # A trivial swap with no signal may legitimately classify as None.
-        # The contract: weak evidence -> None (do not over-classify).
+        # A trivial swap with no fix-signal keyword MUST classify as None —
+        # weak evidence should not over-classify. The catch-all other-fix only
+        # fires when signal_text carries a fix keyword, which this lacks.
+        assert classify_fix("a = 1", "a = 2") is None
 
     def test_signal_text_boosts_match(self):
         # Without signal text, ambiguous; with "race condition" signal, classify.

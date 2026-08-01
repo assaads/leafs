@@ -16,6 +16,22 @@ does the stdin/store work and calls into here.
 _FAILURE_KEYS = ("failure_type", "fix_category")
 
 
+def _parse_confidence(learning):
+    """Robustly parse confidence -> float in [0,1]. Defaults to 0.0 on junk."""
+    try:
+        return max(0.0, min(1.0, float(learning.get("confidence", 0.0) or 0.0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _parse_applied(metrics):
+    """Robustly parse applied_count -> int >= 0. Defaults to 0 on junk/None."""
+    try:
+        return max(0, int(metrics.get("applied_count", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _is_risk(learning):
     """True if the learning represents a recurring failure worth gating on.
 
@@ -25,10 +41,13 @@ def _is_risk(learning):
     failure key is still admitted (it will rank below a failure-keyed item) so
     that strong-but-non-failure guidance can be surfaced too. Only LOW-confidence
     learnings with no failure signal are excluded as not-yet-a-risk.
+
+    Tolerates malformed dicts (non-numeric confidence / applied_count); junk is
+    coerced to 0 so one bad learning never disables the whole gate.
     """
-    metrics = learning.get("metrics") or {}
-    applied = metrics.get("applied_count", 0) if isinstance(metrics, dict) else 0
-    conf = float(learning.get("confidence", 0.0) or 0.0)
+    metrics = learning.get("metrics")
+    applied = _parse_applied(metrics) if isinstance(metrics, dict) else 0
+    conf = _parse_confidence(learning)
     has_failure = any(learning.get(k) for k in _FAILURE_KEYS)
     if has_failure:
         # A failure-type learning that has only ever been seen once and is low
@@ -51,9 +70,9 @@ def score_risk(learnings):
     for l in learnings:
         if not isinstance(l, dict) or not _is_risk(l):
             continue
-        conf = max(0.0, min(1.0, float(l.get("confidence", 0.0) or 0.0)))
-        metrics = l.get("metrics") or {}
-        applied = metrics.get("applied_count", 0) if isinstance(metrics, dict) else 0
+        conf = _parse_confidence(l)
+        metrics = l.get("metrics")
+        applied = _parse_applied(metrics) if isinstance(metrics, dict) else 0
         # recurrence saturates at 5 occurrences
         recurrence = max(0.0, min(1.0, applied / 5.0))
         score = round(max(0.0, min(1.0, 0.5 * conf + 0.5 * recurrence)), 4)

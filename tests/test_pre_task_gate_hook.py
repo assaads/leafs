@@ -69,5 +69,16 @@ def test_run_silent_when_no_relevant_failure(tmp_path):
     assert out == ""
 
 
+def test_run_silent_when_only_patterns_fallback_detected(tmp_path):
+    # detect_tags resolves a generic "hello world" prompt to ["patterns"]
+    # (the fallback). scan_all would otherwise surface ANY tag-file failure as
+    # noise; the gate must print nothing when no specific tag is detected.
+    _write_learning(str(tmp_path), "infra", "guard against null deploy config",
+                    failure_type="null-check", applied=4)
+    stdin = json.dumps({"prompt": "hello world"})
+    out = hook.run(stdin, tier_dir=str(tmp_path))
+    assert out == ""
+
+
 def test_run_never_crashes_on_garbage_stdin(tmp_path):
     assert hook.run("not json{", tier_dir=str(tmp_path)) == ""

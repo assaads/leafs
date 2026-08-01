@@ -26,6 +26,14 @@ class TestClassifySignalGuarded:
     def test_direct_negative_still_negative(self):
         assert classify_signal("no that's wrong")[0] == "negative"
 
+    def test_correction_with_question_indicator_still_negative(self):
+        # A real correction that happens to contain a question indicator
+        # (question mark, "can you", "why") MUST still classify negative —
+        # the _CORRECTION_CUES override the conversational guard.
+        assert classify_signal("no, this won't work for case X?")[0] == "negative"
+        assert classify_signal(
+            "actually no, you broke the build. can you check?")[0] == "negative"
+
     def test_positive_in_question_still_positive(self):
         # The guard only suppresses NEGATIVE signals; positives pass through.
         sig = classify_signal("thanks! but can you also handle X?")

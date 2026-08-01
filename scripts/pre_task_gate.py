@@ -45,6 +45,10 @@ def _gather_relevant_learnings(tier_dir, relevant_tags):
         if not fname.endswith(".yaml") or fname.startswith("_"):
             continue
         tag = fname[:-5]  # strip .yaml
+        if tag == "patterns":
+            # patterns.yaml is the cross-tag index, not a real tag file — skip
+            # it in scan_all mode to mirror evolution's tag-file treatment.
+            continue
         if not scan_all and tag not in real_tags:
             continue
         data = load_tag_file(tier_dir, fname)
@@ -70,6 +74,12 @@ def run(raw_stdin, tier_dir=None):
 
         relevant_tags = detect_tags(text=prompt)
         if not relevant_tags:
+            return ""
+        # The generic ["patterns"] fallback means detect_tags resolved no
+        # specific tag — there is no real relevance signal, so a generic prompt
+        # must NOT surface arbitrary tag-file failures (would be pure noise).
+        # Treat patterns-only as "no signal -> print nothing".
+        if set(relevant_tags) <= {"patterns"}:
             return ""
 
         tdir = tier_dir or global_learnings_dir()
