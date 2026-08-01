@@ -69,3 +69,17 @@ with the plan's documented interface; `sync_from_learnings` still computes and
 passes it (harmlessly discarded). Documented in the method docstring.
 **Future:** either remove `since` (and update the plan interface) or give it a
 real role. Low priority — it is documented, not misleading at the code level.
+
+## 2026-08-01 — feedback-loops-from-article (self-review deferrals)
+
+Four issues surfaced by adversarial self-review, classified `defer` (not caused by this change / need data to fix / out of scope for this loop):
+
+- **diff_categories broad-regex false positives** (`scripts/lib/diff_categories.py`): `error-handling`/`resource-leak`/`logic-inversion` patterns key off syntax tokens (`try:`, `with open`, `if not`) so they fire on ordinary NEW (non-fix) code. Because `fix_category` feeds `propose_diff_patterns` (3× recurrence → proposal), this can stamp nearly every Edit and generate noise proposals. Needs taxonomy tuning against real fix data — tightening risks under-classifying genuine fixes.
+- **pre_task_gate per-prompt full-scan + dead-code guard** (`scripts/pre_task_gate.py:74`): `detect_tags` always returns ≥ `['patterns']`, never `[]`, so the `if not relevant_tags: return` guard is dead and the hook JSON-parses every tag file on every prompt (10s timeout). Mitigated by the patterns-only early-return patch, but the full-scan for real-tag prompts still grows with the store. Consider a cached index or a prompt-relevance pre-filter.
+- **pre_task_gate global+project dedup** (`scripts/pre_task_gate.py:84`): a learning present in both tiers surfaces twice (duplicate bullets). Dedup by `id` before `format_warning`.
+- **propose_patterns sibling counts duplicates** (`scripts/lib/evolution.py:341`): the pre-existing `propose_patterns` (failure_type) counts `len(list)` including duplicate appearances, unlike the new `propose_diff_patterns` which correctly requires distinct ids. Extract a shared distinct-count helper.
+
+### 2026-08-01 — feedback-loops-from-article (step-04 review deferrals)
+
+- **classify_signal crashes on non-string input** (`scripts/lib/rewards.py:101`): `classify_signal(123)` raises TypeError (the `if not text` guard passes truthy ints, then `p.search(int)` fails). Defensive gap only — all current callers pass str (user-message text). Add `isinstance(text, str)` guard if a non-str caller appears.
+- **format_warning KeyError on partial dicts** (`scripts/lib/pre_task_gate.py:100`): indexes `item['rule']`/`item['reason']` directly. Only reachable via score_risk output (always sets both); use `.get(..., '')` if a future caller passes partial dicts.

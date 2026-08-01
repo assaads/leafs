@@ -2,7 +2,7 @@
 title: 'Three Transferable Feedback-Loop Enhancements'
 type: 'feature'
 created: '2026-08-01'
-status: 'in-review'
+status: 'done'
 baseline_commit: '5b993d1'
 context:
   - 'docs/superpowers/plans/2026-08-01-feedback-loops-from-article.md'
@@ -23,8 +23,14 @@ review_mode: 'self-review'
 research_mode: 'skipped'
 research_notes:
   - '[plan] skipped — pure Python stdlib, no external/version-sensitive API surface (plan mandates stdlib only)'
-fraud_verdict: ''
-fraud_notes: []
+fraud_verdict: 'VERIFIED'
+fraud_notes:
+  - 'Fresh full suite: 899 passed, 3 skipped (pre-existing test_reviewer.py perf-opt-in), 0 failed — observed this run'
+  - '8 clean commits on feat/feedback-loops-impl; diff stat matches claimed files (15 files, 947 insertions)'
+  - 'No weakened tests (no assert True / skip / xit / commented asserts / broadened matchers in test diff)'
+  - 'No debris (print(out) at pre_task_gate.py main() is the legitimate hook JSON-output contract; ^import \w+$ is a regex string, not an import)'
+  - 'Stdlib-only confirmed (only re/json/os/sys imports)'
+  - 'AC coverage verified: AC1 fix_category hook test (test_run_emits_warning_for_fix_category_only_learning), AC2 non-mutation test (test_propose_diff_patterns_never_mutates_tag_file asserts before==after + deep-equal), AC3 both negative/question cases, AC4 full suite green'
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
@@ -112,3 +118,43 @@ The three features share a **read/write contract seam** on `fix_category`: B sta
 - `python -m pytest tests/test_pre_task_gate.py tests/test_pre_task_gate_hook.py tests/test_diff_categories.py tests/test_bug_capture_category.py tests/test_diff_patterns.py tests/test_reward_guard.py -v` -- expected: all new tests green
 - `python -m pytest tests/ -q` -- expected: full suite green (only pre-existing failures allowed)
 - `python -c "import json; json.load(open('hooks/hooks.json')); print('valid')"` -- expected: prints `valid`
+
+## Suggested Review Order
+
+**Feature A — proactive risk gate (Loop 5)**
+
+- Entry point: the hook's pure-testable core that parses stdin, resolves tags, and emits the warning JSON.
+  [`pre_task_gate.py:61`](../../scripts/pre_task_gate.py#L61)
+
+- The risk scorer — confidence+recurrence blend, failure-signal filter, malformed-data hardening.
+  [`lib/pre_task_gate.py:62`](../../scripts/lib/pre_task_gate.py#L62)
+
+- Warning formatter (empty string when no signal — the additionalContext-only-when-signal contract).
+  [`lib/pre_task_gate.py:94`](../../scripts/lib/pre_task_gate.py#L94)
+
+- Hook registration under UserPromptSubmit.
+  [`hooks.json:26`](../../hooks/hooks.json#L26)
+
+**Feature B — diff-category taxonomy + 3×-distinct proposals (Loop 2)**
+
+- The classifier — ordered taxonomy, first-match-wins, None on weak evidence.
+  [`lib/diff_categories.py:54`](../../scripts/lib/diff_categories.py#L54)
+
+- Where fix_category is stamped at capture time (adapted to the real detect_bug symbol).
+  [`bug_capture.py:139`](../../scripts/bug_capture.py#L139)
+
+- The 3×-distinct-instance scanner — counts distinct str ids, never auto-applies.
+  [`lib/evolution.py:366`](../../scripts/lib/evolution.py#L366)
+
+**Feature C — reward false-positive guard (Loop 8 caveat)**
+
+- The conversational-question guard + its override cues (corrections still classify negative).
+  [`lib/rewards.py:74`](../../scripts/lib/rewards.py#L74)
+
+- Guarded classify_signal — suppresses negative-inside-a-question, passes positives through.
+  [`lib/rewards.py:89`](../../scripts/lib/rewards.py#L89)
+
+**Peripherals**
+
+- Tests proving each AC end-to-end (fix_category hook test, non-mutation, override-on-question).
+  [`test_pre_task_gate_hook.py:89`](../../tests/test_pre_task_gate_hook.py#L89) · [`test_diff_patterns.py:55`](../../tests/test_diff_patterns.py#L55)
