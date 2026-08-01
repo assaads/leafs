@@ -179,13 +179,23 @@ def run_consolidation():
     now = time.time()
 
     moved = 0
+    tier_errors = []
     # --- Global tier ---
     # Resolve dir helpers through _storage_module so test monkeypatches on
     # scripts.lib.storage take effect (dual-module-object issue; see import note).
     gdir = _storage_module.global_learnings_dir()
     _storage_module.ensure_dir(gdir)
     before_g = len(load_pending_safe(gdir))
-    _storage_module.consolidate_pending(gdir)
+    # P8: wrap each tier's consolidate_pending so a failure in ONE tier does
+    # NOT skip the trailing bookkeeping (progress log, counter, throttle
+    # timestamp). Without this, a corrupt project pending raised BEFORE
+    # _write_timestamp → the throttle never engaged and the next hook call
+    # re-ran immediately, and the global tier's successful drain went
+    # unreported. Errors are collected and re-raised AFTER the bookkeeping.
+    try:
+        _storage_module.consolidate_pending(gdir)
+    except Exception as e:
+        tier_errors.append(("global", e))
     after_g = len(load_pending_safe(gdir))
     moved += max(0, before_g - after_g)
 
@@ -193,7 +203,10 @@ def run_consolidation():
     pdir = _storage_module.project_learnings_dir()
     if pdir:
         before_p = len(load_pending_safe(pdir))
-        _storage_module.consolidate_pending(pdir)
+        try:
+            _storage_module.consolidate_pending(pdir)
+        except Exception as e:
+            tier_errors.append(("project", e))
         after_p = len(load_pending_safe(pdir))
         moved += max(0, before_p - after_p)
 
@@ -202,13 +215,27 @@ def run_consolidation():
     # --- Decay (every Nth run) ---
     counter = _read_counter(RUN_COUNTER_FILE) + 1
     if counter >= DECAY_INTERVAL:
-        run_decay(gdir)
+        # P9: route through _storage_module for consistency with the rest of
+        # run_consolidation so test monkeypatches on scripts.lib.storage take
+        # effect (dual-module-object issue; see import note at file top).
+        _storage_module.run_decay(gdir)
         if pdir:
-            run_decay(pdir)
+            _storage_module.run_decay(pdir)
         counter = 0
 
     _write_counter(RUN_COUNTER_FILE, counter)
+    # P8 invariant: throttle timestamp MUST be written even if a tier failed,
+    # so a tier failure does not cause the next hook call to re-run immediately.
     _write_timestamp(LAST_RUN_FILE, now)
+
+    # Re-raise a summary error AFTER all bookkeeping so main's handler still
+    # writes the sidecar (observability preserved). Include each tier's
+    # original message so the sidecar surfaces the root cause (not just the
+    # exception type) — a bare type-only summary would hide e.g. the original
+    # "injected failure" / PendingCorruptError detail from diagnostics.
+    if tier_errors:
+        details = "; ".join(f"{tier}: {type(e).__name__}: {e}" for tier, e in tier_errors)
+        raise RuntimeError(f"consolidation failed in tier(s): {details}")
 
 
 # ---------------------------------------------------------------------------
@@ -223,16 +250,44 @@ def main(argv=None):
     Standalone mode (--standalone OR stdin is a tty): do NOT swallow — print the
     traceback, write the sidecar, exit 1 so a human/cron/agent sees the failure.
     """
-    ap = argparse.ArgumentParser(description="LeaFS consolidation hook")
-    ap.add_argument("--standalone", action="store_true",
-                    help="Run standalone: surface failures (non-zero exit + traceback).")
-    ap.add_argument("--check", action="store_true",
-                    help="Print queue depth + last success + last error, then exit.")
-    args = ap.parse_args(argv)
+    # Determine mode BEFORE argparse so a bad flag in hook mode degrades to
+    # exit 0 instead of letting argparse's SystemExit(2) escape. SystemExit
+    # derives from BaseException, not Exception, so the hook-mode handler
+    # below cannot otherwise catch it — and an uncaught SystemExit(2) breaks
+    # the host's tool call (P7).
+    pre_standalone = (argv is not None and "--standalone" in argv) or sys.stdin.isatty()
+
+    try:
+        ap = argparse.ArgumentParser(description="LeaFS consolidation hook")
+        ap.add_argument("--standalone", action="store_true",
+                        help="Run standalone: surface failures (non-zero exit + traceback).")
+        ap.add_argument("--check", action="store_true",
+                        help="Print queue depth + last success + last error, then exit.")
+        args = ap.parse_args(argv)
+    except SystemExit:
+        # argparse raises SystemExit(2) on unknown flags / -h. In hook mode
+        # this MUST NOT escape to the host. In standalone mode let it surface.
+        if pre_standalone:
+            raise
+        return 0
+    except Exception:
+        if pre_standalone:
+            raise
+        return 0
 
     if args.check:
-        print(status_report())
-        return 0
+        # P10: --check is the diagnostic tool — it must never crash on the
+        # broken state it reports. status_report already degrades internally
+        # on corrupt timestamp/pending; wrap the print too so an unexpected
+        # failure degrades to exit 0 + a stderr note in hook mode.
+        try:
+            print(status_report())
+            return 0
+        except Exception as e:
+            if pre_standalone:
+                raise
+            sys.stderr.write(f"[leafs] --check failed: {e}\n")
+            return 0
 
     standalone = args.standalone or sys.stdin.isatty()
 

@@ -38,4 +38,7 @@ def test_progress_silent_on_empty_queue(tmp_path, capsys, monkeypatch):
     (tmp_path / "pending.yaml").write_text("learnings: []\n")
     consolidate.run_consolidation()
     err = capsys.readouterr().err
-    assert err.strip() == "" or "consolidated 0" in err.lower()
+    # Tightened (P13): _log_progress returns early on moved==0, so
+    # 'consolidated 0' can NEVER appear — assert exact empty (the dead
+    # OR-clause masked a regression where progress noise leaked).
+    assert err.strip() == ""

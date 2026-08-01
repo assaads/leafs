@@ -664,26 +664,51 @@ def load_pending(tier_dir):
             text = f.read()
     except OSError:
         return []
+    # P1/P2: an empty/whitespace-only file is a crash-truncation, not
+    # corruption — return [] per the documented contract. Strip a leading
+    # UTF-8 BOM first so a BOM-prefixed valid YAML file doesn't false-trip
+    # the column-0 header count (BOM makes `learnings:` not start at col 0).
+    text = text.lstrip("﻿").lstrip()
+    if not text:
+        return []
     # Structural guard BEFORE parsing-for-use: refuse corrupt input loudly.
     # check_pending_invariant is a YAML-block-format guard (counts
     # `learnings:` column-0 headers + `- rule:` text items). It does not apply
     # to legacy JSON-format pending files (`{"learnings": [...]}`), which
     # yaml.safe_load also parses; for JSON we rely on safe_load directly and
     # only run the dup-header/drift guard on YAML text.
-    if not text.lstrip().startswith("{"):
+    #
+    # P2: run the invariant on the BOM-stripped `text` directly (importing the
+    # pure text helpers) rather than the path-based check_pending_invariant,
+    # because the path-based guard re-reads the file with encoding="utf-8"
+    # which preserves a BOM as a literal ﻿ — the BOM then defeats the
+    # column-0 header count (0 headers) even though the file is valid YAML.
+    if not text.startswith("{"):
         try:
-            from .safe_pending import check_pending_invariant
-            ok, msg = check_pending_invariant(path)
-            if not ok:
+            from .safe_pending import count_top_headers, count_rule_items
+            headers = count_top_headers(text)
+            if headers != 1:
                 raise PendingCorruptError(
-                    f"{path}: {msg}. Repair with: "
-                    f"python3 scripts/reconcile_dup_headers.py {path}"
+                    f"{path}: expected 1 top-level `learnings:` header, "
+                    f"got {headers}. Repair with: "
+                    f"python3 scripts/reconcile_dup_headers.py '{path}'"
+                )
+            try:
+                _seen = len((yaml.safe_load(text) or {}).get("learnings") or [])
+            except yaml.YAMLError as e:
+                raise PendingCorruptError(f"{path}: yaml parse error: {e}")
+            _counted = count_rule_items(text)
+            if _seen != _counted:
+                raise PendingCorruptError(
+                    f"{path}: safe_load sees {_seen} entries but text has "
+                    f"{_counted} `- rule:` items. Repair with: "
+                    f"python3 scripts/reconcile_dup_headers.py '{path}'"
                 )
         except PendingCorruptError:
             raise
-        except Exception:
-            # If the guard itself is unavailable/broken, fall through to the
-            # parser (do not hard-block on a guard failure).
+        except ImportError:
+            # If the guard module is unavailable, fall through to the parser
+            # (do not hard-block on a missing dependency).
             pass
     try:
         data = yaml.safe_load(text)
@@ -1041,6 +1066,11 @@ def _backup_pending(tier_dir, keep=5):
     Returns the backup path string, or None if there was no pending.yaml to
     back up. Never raises.
     """
+    # P5: clamp keep to >= 1 so a caller passing keep=0 cannot delete the
+    # backup just created for the current operation (default 5; this only
+    # prevents the foot-gun where keep=0 would remove ALL backups and return
+    # a path that no longer exists).
+    keep = max(keep, 1)
     path = os.path.join(tier_dir, "pending.yaml")
     if not os.path.exists(path):
         return None
@@ -1050,10 +1080,14 @@ def _backup_pending(tier_dir, keep=5):
         shutil.copy2(path, bak)
     except OSError:
         return None
-    # Rotate: keep newest `keep`.
+    # P4: rotate by the filename stamp (bak-<ts>) lexicographically, NOT by
+    # mtime — copy2 copies the source's mtime onto each .bak-* file, so all
+    # backups share near-identical mtimes and the rotation is non-
+    # deterministic (may delete the newest). The filename stamp is monotonic
+    # and stable.
     try:
-        backups = sorted(_glob.glob(path + ".bak-*"), key=os.path.getmtime)
-        for old in backups[:-keep] if keep > 0 else backups:
+        backups = sorted(_glob.glob(path + ".bak-*"))
+        for old in backups[:-keep]:
             os.remove(old)
     except OSError:
         pass

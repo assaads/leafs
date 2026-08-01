@@ -37,8 +37,44 @@ def test_load_pending_rejects_parse_drift(tmp_path):
     try:
         storage.load_pending(str(tmp_path))
         assert False, "expected PendingCorruptError"
-    except PendingCorruptError:
-        pass  # any invariant failure is acceptable
+    except PendingCorruptError as e:
+        # Tightened (P11): assert the invariant failure names a concrete
+        # corruption signal (header / drift / item / parse), not an
+        # unrelated PendingCorruptError. The inline guard surfaces drift as
+        # either a header/item count mismatch OR a yaml parse error (the
+        # malformed nesting is invalid YAML) — both are valid rejection
+        # signals. Keeps this a real regression guard.
+        msg = str(e).lower()
+        assert ("header" in msg or "drift" in msg or "item" in msg
+                or "parse" in msg), msg
+
+
+def test_load_pending_empty_file_returns_empty_list(tmp_path):
+    """T1: An empty pending.yaml must return [] (not raise).
+
+    A truly empty file is a crash-truncation, not corruption; the documented
+    contract is "Returns [] on missing/empty/unparseable."
+    """
+    (tmp_path / "pending.yaml").write_text("")
+    assert storage.load_pending(str(tmp_path)) == []
+
+
+def test_load_pending_whitespace_only_file_returns_empty_list(tmp_path):
+    """T2: A whitespace-only pending.yaml must return [] (not raise)."""
+    (tmp_path / "pending.yaml").write_text("   \n\n\t\n  ")
+    assert storage.load_pending(str(tmp_path)) == []
+
+
+def test_load_pending_bom_prefixed_yaml_loads(tmp_path):
+    """T3: A UTF-8 BOM before `learnings:` must not trip the header guard."""
+    bom = "﻿"
+    (tmp_path / "pending.yaml").write_text(
+        bom + yaml.safe_dump({"learnings": [{"rule": "x", "tags": ["infra"]}]},
+                             sort_keys=False, allow_unicode=True)
+    )
+    items = storage.load_pending(str(tmp_path))
+    assert len(items) == 1
+    assert items[0]["rule"] == "x"
 
 
 def test_load_pending_accepts_clean_file(tmp_path):

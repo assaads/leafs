@@ -21,8 +21,13 @@ def _make_pending(tier_dir, entries):
     )
 
 
-def test_standalone_exits_nonzero_on_failure(tmp_path, monkeypatch):
-    """A forced failure in run_consolidation must surface non-zero standalone."""
+def test_standalone_exits_nonzero_on_failure(tmp_path, monkeypatch, capfd):
+    """A forced failure in run_consolidation must surface non-zero standalone.
+
+    Tightened (P12): the AC is "exit 1 AND a traceback on stderr AND the
+    sidecar written" — assert all three so standalone observability is locked.
+    Mirrors the hook-mode sidecar assertion.
+    """
     # Force the global learnings dir to a temp dir so we control state.
     monkeypatch.setattr(storage, "global_learnings_dir", lambda: str(tmp_path))
     monkeypatch.setattr(storage, "project_learnings_dir", lambda: None)
@@ -39,6 +44,14 @@ def test_standalone_exits_nonzero_on_failure(tmp_path, monkeypatch):
     # Standalone mode (--standalone flag) must NOT swallow.
     rc = consolidate.main(["--standalone"])
     assert rc == 1
+    # P12: traceback must land on stderr (not just be swallowed).
+    captured = capfd.readouterr()
+    assert "Traceback" in captured.err, captured.err
+    assert "injected failure" in captured.err, captured.err
+    # P12: sidecar must also be written (mirrors hook-mode observability).
+    sidecar = Path(tmp_path / ".last_consolidate_error")
+    assert sidecar.exists()
+    assert "injected failure" in sidecar.read_text()
 
 
 def test_hook_mode_writes_sidecar_and_exits_zero(tmp_path, monkeypatch):
@@ -77,6 +90,19 @@ def test_successful_run_clears_sidecar(tmp_path, monkeypatch):
     rc = consolidate.main(["--standalone"])
     assert rc == 0
     assert not err.exists()
+
+
+def test_hook_mode_bogus_flag_exits_zero(tmp_path, monkeypatch):
+    """T4: An unknown flag in hook mode must NOT raise SystemExit to the host.
+
+    argparse raises SystemExit(2) on `--bogus`; SystemExit derives from
+    BaseException (not Exception), so the hook-mode `except Exception` cannot
+    catch it. The host tool call would break. In hook mode (stdin non-tty),
+    main must degrade to exit 0. Standalone mode may still surface the error.
+    """
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    rc = consolidate.main(["--bogus"])
+    assert rc == 0
 
 
 def test_check_mode_reports_queue_depth_and_last_error(tmp_path, monkeypatch):
