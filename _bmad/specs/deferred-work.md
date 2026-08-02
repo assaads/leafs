@@ -83,3 +83,62 @@ Four issues surfaced by adversarial self-review, classified `defer` (not caused 
 
 - **classify_signal crashes on non-string input** (`scripts/lib/rewards.py:101`): `classify_signal(123)` raises TypeError (the `if not text` guard passes truthy ints, then `p.search(int)` fails). Defensive gap only — all current callers pass str (user-message text). Add `isinstance(text, str)` guard if a non-str caller appears.
 - **format_warning KeyError on partial dicts** (`scripts/lib/pre_task_gate.py:100`): indexes `item['rule']`/`item['reason']` directly. Only reachable via score_risk output (always sets both); use `.get(..., '')` if a future caller passes partial dicts.
+
+---
+
+# Deferred Work — consolidation-reliability run (2026-08-01)
+
+Items triaged as `defer` during the step-03b same-model adversarial self-review of
+`spec-consolidation-reliability.md`. Pre-existing issues amplified by this change,
+or genuine future enhancements. Surfaced again at step-05.
+
+## CR-D1 — JSON-format pending dup-key bypass [low]
+`load_pending` skips `check_pending_invariant` for any file starting with `{`
+(the guard is YAML-block-format-only). A JSON-format `pending.yaml` with duplicate
+top-level `learnings` keys would undergo the same last-key-wins silent data loss
+the guard prevents for YAML. Accepted as a residual risk: JSON pending is a legacy
+format, JSON dup-keys are not a practical corruption vector, and the implementer
+logged it as an explicit design decision. Future: extend `check_pending_invariant`
+to detect JSON dup-keys (PyYAML duplicate-key detection or a JSON-aware scanner).
+
+## CR-D2 — `_generate_summary` O(N*k) per-append in consolidate_pending [low]
+For each pending learning, the loop calls `save_tag_file` + `_generate_summary`
+(iterates all learnings in the tag) on every append/reinforce. Draining N entries
+into one tag is O(N*k) where k is the growing tag size. Pre-existing perf shape
+(not introduced by this change); queue sizes are small in practice. Future: batch
+the drain (compute the final tag list once, save+summarize once per tag).
+
+## CR-D3 — count-reconciliation cannot catch disk-level write-loss [low]
+Issue 3's count reconciliation is now reinforcement-aware placement counting
+(`placed_count` incremented in-memory before `save_tag_file` persists). If
+`save_tag_file` silently truncates/drops the write without raising, `placed_count`
+was already incremented, so `_reconcile_drain` sees placed==removed and does NOT
+detect the write-loss. The BACKUP half of Issue 3 is fully functional (the primary
+data-loss guard); this residual gap affects only the count-reconciliation-for-
+write-loss sub-goal. Forced tradeoff: the prior tag-file-count-delta approach
+false-positive-wedged the queue on every reinforcement (the F1 bug). The test
+proves the restore machinery via a forced monkeypatch. (Acceptance auditor AA-2,
+classified defer not intent_gap — reverting would re-introduce the wedge.)
+
+## CR-D4 — reconcile-mismatch recovery is non-atomic across tag files [low]
+On a reconcile mismatch, pending.yaml is restored from backup but tag files
+already mutated (appended/reinforced before the mismatch) are NOT rolled back
+(F2 documented this). Practical consequence: the next run re-places entries that
+are still in tag files → duplicate append or double-reinforcement (confidence
+inflates 0.05/retry). Mitigation: a genuine mismatch is now rare (requires
+save_tag_file to raise mid-loop, which routes the entry to `remaining` and keeps
+counts consistent). Full tag-file rollback was deemed out of scope. (edge-case
+hunter EC-M3 / blind hunter BH-4.)
+
+## CR-D5 — JSON-format pending duplicate-key bypass [low]  (re-flagged CR-D1)
+Edge-case hunter empirically confirmed: `load_pending` on a JSON pending with
+duplicate top-level `learnings` keys silently returns only the last block
+(last-key-wins), bypassing the YAML-only structural guard. Same decision as
+CR-D1: legacy format, not a practical corruption vector. Future: extend
+`check_pending_invariant` to detect JSON dup-keys.
+
+## CR-D6 — count_top_headers false-positive on block-scalar `learnings:` [low]
+A pending entry with a `why: |` block scalar whose body contains an un-indented
+`learnings:` line inflates the header count and false-raises PendingCorruptError.
+Pre-existing in `scripts/lib/safe_pending.py` (not this change's code); rare
+legal YAML. (edge-case hunter EC-L1.)

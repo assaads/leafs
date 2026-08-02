@@ -15,9 +15,18 @@ import json
 import os
 import re
 import glob as _glob
+import shutil
 import yaml  # pending.yaml is YAML; safe_load parses YAML + JSON (stdlib json.load drops YAML tiers)
 from datetime import datetime, timedelta
 from pathlib import Path
+
+
+class PendingCorruptError(ValueError):
+    """pending.yaml is structurally corrupt (dup header or parse drift).
+
+    Raised by load_pending instead of silently last-key-wins-ing a duplicate
+    `learnings:` block. Users repair with `scripts/reconcile_dup_headers.py`.
+    """
 
 # ---------------------------------------------------------------------------
 # Tag detection rules
@@ -641,11 +650,91 @@ def load_pending(tier_dir):
     JSON _read_file helper, which silently returns {} for YAML -> Bug B).
     yaml.safe_load also parses JSON, so legacy JSON pending files still read.
     Returns [] on missing/empty/unparseable.
+
+    Raises PendingCorruptError if the file has a duplicate top-level
+    `learnings:` header or parse drift (safe_load sees != text -rule: count).
+    This refuses the PyYAML last-key-wins data-loss trap (Bug A). Repair with
+    scripts/reconcile_dup_headers.py.
     """
     path = os.path.join(tier_dir, "pending.yaml")
+    if not os.path.exists(path):
+        return []
     try:
         with open(path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            text = f.read()
+    except OSError:
+        return []
+    # P1/P2: an empty/whitespace-only file is a crash-truncation, not
+    # corruption — return [] per the documented contract. Strip a leading
+    # UTF-8 BOM first so a BOM-prefixed valid YAML file doesn't false-trip
+    # the column-0 header count (BOM makes `learnings:` not start at col 0).
+    text = text.lstrip("﻿").lstrip()
+    if not text:
+        return []
+    # Structural guard BEFORE parsing-for-use: refuse corrupt input loudly.
+    # check_pending_invariant is a YAML-block-format guard (counts
+    # `learnings:` column-0 headers + `- rule:` text items). It does not apply
+    # to legacy JSON-format pending files (`{"learnings": [...]}`), which
+    # yaml.safe_load also parses; for JSON we rely on safe_load directly and
+    # only run the dup-header/drift guard on YAML text.
+    #
+    # P2: run the invariant on the BOM-stripped `text` directly (importing the
+    # pure text helpers) rather than the path-based check_pending_invariant,
+    # because the path-based guard re-reads the file with encoding="utf-8"
+    # which preserves a BOM as a literal ﻿ — the BOM then defeats the
+    # column-0 header count (0 headers) even though the file is valid YAML.
+    if not text.startswith("{"):
+        try:
+            from .safe_pending import count_top_headers, count_rule_items
+            headers = count_top_headers(text)
+            if headers != 1:
+                raise PendingCorruptError(
+                    f"{path}: expected 1 top-level `learnings:` header, "
+                    f"got {headers}. Repair with: "
+                    f"python3 scripts/reconcile_dup_headers.py '{path}'"
+                )
+            try:
+                _seen = len((yaml.safe_load(text) or {}).get("learnings") or [])
+            except yaml.YAMLError as e:
+                raise PendingCorruptError(f"{path}: yaml parse error: {e}")
+            _counted = count_rule_items(text)
+            if _seen != _counted:
+                raise PendingCorruptError(
+                    f"{path}: safe_load sees {_seen} entries but text has "
+                    f"{_counted} `- rule:` items. Repair with: "
+                    f"python3 scripts/reconcile_dup_headers.py '{path}'"
+                )
+        except PendingCorruptError:
+            raise
+        except ImportError:
+            # If the guard module is unavailable, fall through to the parser
+            # (do not hard-block on a missing dependency).
+            pass
+    else:
+        # CR-D1: JSON-format pending. The YAML-block guard above does not apply,
+        # but a duplicate top-level `learnings` key is the same last-key-wins
+        # data-loss class (json/yaml.safe_load keep only the last block). Detect
+        # it via object_pairs_hook (returns pairs as a list instead of collapsing
+        # into a dict) and refuse it loudly.
+        try:
+            import json
+            pairs = json.JSONDecoder(object_pairs_hook=list).decode(text)
+            if isinstance(pairs, list):
+                dup = [k for k, _ in pairs if k == "learnings"]
+                if len(dup) > 1:
+                    raise PendingCorruptError(
+                        f"{path}: duplicate top-level `learnings` key in JSON "
+                        f"({len(dup)} occurrences). Repair with: "
+                        f"python3 scripts/reconcile_dup_headers.py '{path}'"
+                    )
+        except PendingCorruptError:
+            raise
+        except (ValueError, json.JSONDecodeError):
+            # Not valid JSON — fall through to yaml.safe_load, which handles
+            # both YAML and JSON and returns [] on unparseable input below.
+            pass
+    try:
+        data = yaml.safe_load(text)
     except (OSError, yaml.YAMLError):
         return []
     if not isinstance(data, dict):
@@ -994,21 +1083,173 @@ def _promote_uncategorized(tier_dir, index, uncategorized, idx):
     return target_tag
 
 
+def _backup_pending(tier_dir, keep=5):
+    """Snapshot pending.yaml to pending.yaml.bak-<ts>, rotate to `keep` newest.
+
+    Returns the backup path string, or None if there was no pending.yaml to
+    back up. Never raises.
+    """
+    # P5: clamp keep to >= 1 so a caller passing keep=0 cannot delete the
+    # backup just created for the current operation (default 5; this only
+    # prevents the foot-gun where keep=0 would remove ALL backups and return
+    # a path that no longer exists).
+    keep = max(keep, 1)
+    path = os.path.join(tier_dir, "pending.yaml")
+    if not os.path.exists(path):
+        return None
+    stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S-%f")
+    bak = path + f".bak-{stamp}"
+    try:
+        shutil.copy2(path, bak)
+    except OSError:
+        return None
+    # P4: rotate by the filename stamp (bak-<ts>) lexicographically, NOT by
+    # mtime — copy2 copies the source's mtime onto each .bak-* file, so all
+    # backups share near-identical mtimes and the rotation is non-
+    # deterministic (may delete the newest). The filename stamp is monotonic
+    # and stable.
+    try:
+        backups = sorted(_glob.glob(path + ".bak-*"))
+        for old in backups[:-keep]:
+            os.remove(old)
+    except OSError:
+        pass
+    return bak
+
+
+def _reconcile_drain(placed_count, removed_count):
+    """Verify the drain persisted every removed entry (reinforcement-aware).
+
+    `consolidate_pending` increments `placed_count` on BOTH placement branches:
+    append (new learning) and reinforcement (fingerprint match increments
+    `reinforced`/`confidence` in place — does NOT grow the learnings list).
+    The previous tag-file-count-delta check missed reinforcements (delta 0 for
+    a removed=1) and false-positive wedged the queue on every run. Explicit
+    placement counting is accurate for both branches.
+
+    Returns (ok, message). NOTE: with the batched transactional drain, a
+    genuine write-loss (save_tag_file silently dropped the write) is caught
+    earlier by `_verify_writes` (CR-D3 re-read check); this helper is now the
+    second-line placement/removed sanity check.
+    """
+    if placed_count != removed_count:
+        return False, (f"drain reconciliation failed: removed {removed_count} "
+                       f"from pending but {placed_count} placed into tag files")
+    return True, ""
+
+
+def _verify_writes(tier_dir, tag_cache):
+    """CR-D3: re-read each touched tag file and confirm the persisted learnings
+    count matches the in-memory count we intended to write.
+
+    `save_tag_file` wraps `_write_file` which SILENTLY swallows OSError and
+    never raises — so an in-memory `placed_count` was already incremented
+    regardless of what reached disk. The previous reconcile (placed==removed)
+    could not detect a silent truncation. Since the batched drain now writes
+    each tag file exactly once, this re-read is cheap and unambiguous: compare
+    `len(reloaded.learnings)` to the in-memory `len(tag_cache[tag].learnings)`
+    we just wrote. Returns (ok, message).
+    """
+    for tag, tag_data in tag_cache.items():
+        intended = len(tag_data.get("learnings", []))
+        reloaded = load_tag_file(tier_dir, f"{tag}.yaml")
+        persisted = len(reloaded.get("learnings", []))
+        if persisted != intended:
+            return False, (f"write-loss detected for tag '{tag}': intended "
+                           f"{intended} learnings on disk but reloaded "
+                           f"{persisted}")
+    return True, ""
+
+
+def _restore_tag_snapshots(tier_dir, tag_snapshots):
+    """CR-D4: restore every touched tag file to its pre-drain state, making the
+    drain a true transaction with a durable undo.
+
+    `tag_snapshots[tag] = (pre_drain_bytes_or_None, pre_drain_count)`. If the
+    snapshot bytes are None the tag file did not exist before this drain (we
+    created it) -> delete it. Otherwise write the bytes back verbatim. Errors
+    are best-effort (mirror _backup_pending's swallow-OSError philosophy) but
+    we re-attempt every file rather than aborting the rollback midway.
+    """
+    for tag, (pre_bytes, _pre_count) in tag_snapshots.items():
+        path = os.path.join(tier_dir, f"{tag}.yaml")
+        try:
+            if pre_bytes is None:
+                # We created this file during the drain; remove it to restore
+                # the pre-drain "did not exist" state.
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(pre_bytes)
+        except OSError:
+            pass
+
+
 def consolidate_pending(tier_dir):
     """Merge all pending learnings into appropriate tag files.
 
-    Applies deduplication and auto-promotion.
+    Applies deduplication and auto-promotion. The drain is a BATCHED
+    TRANSACTIONAL write:
+
+    - CR-D2 (perf): placements accumulate in-memory per tag (`tag_cache`);
+      each tag file is written ONCE after the loop (one _generate_summary +
+      one save_tag_file per tag), not once per append.
+    - CR-D3 (correctness): after the batched writes, each touched tag file is
+      re-read and its persisted learnings count is checked against what we
+      intended (`_verify_writes`). This catches a silent save_tag_file
+      write-loss that the in-memory placed_count could not see.
+    - CR-D4 (atomicity): each touched tag file is snapshotted BEFORE the
+      drain mutates it; on ANY failure (write-loss, reconcile mismatch, or a
+      raised save_tag_file mid-batch), ALL touched tag files are restored
+      from their snapshots AND pending.yaml is restored from its backup, then
+      a RuntimeError is raised. The drain is fully undoable — a retry will
+      not double-append or double-reinforce.
     """
-    pending = load_pending(tier_dir)
+    pending = load_pending(tier_dir)  # may raise PendingCorruptError (Task C)
     if not pending:
         return
+
+    before_count = len(pending)
+    backup_path = _backup_pending(tier_dir)
 
     index = load_index(tier_dir)
     index.setdefault("tags", {})
 
     remaining = []
+    # placed_count: reinforcement-aware placement counter (append + reinforce).
+    placed_count = 0
+    # CR-D2: accumulate per-tag state in memory; write once per tag after loop.
+    tag_cache = {}
+    # CR-D4: snapshot each touched tag file's pre-drain bytes for rollback.
+    # tag -> (pre_drain_bytes_or_None, pre_drain_count)
+    tag_snapshots = {}
 
     from scripts.lib.governance import classify, enforce_preference_scope
+
+    def _touch(tag):
+        """Lazily load + snapshot a tag the first time this drain mutates it."""
+        if tag in tag_cache:
+            return
+        tag_data = load_tag_file(tier_dir, f"{tag}.yaml")
+        tag_data.setdefault("tag", tag)
+        tag_data.setdefault("auto", True)
+        tag_data.setdefault("learnings", [])
+        tag_cache[tag] = tag_data
+        # Snapshot the raw pre-drain bytes once (None => file did not exist).
+        path = os.path.join(tier_dir, f"{tag}.yaml")
+        try:
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    pre_bytes = f.read()
+                pre_count = len(tag_data.get("learnings", []))
+            else:
+                pre_bytes = None
+                pre_count = 0
+        except OSError:
+            pre_bytes = None
+            pre_count = 0
+        tag_snapshots[tag] = (pre_bytes, pre_count)
 
     for learning in pending:
         tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
@@ -1028,57 +1269,79 @@ def consolidate_pending(tier_dir):
         # Add fingerprint
         learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))
 
-        # Try each detected tag
+        # Try each detected tag (mutate tag_cache only — NO writes in the loop).
         placed = False
         for tag in tags:
-            tag_file_name = f"{tag}.yaml"
-            tag_data = load_tag_file(tier_dir, tag_file_name)
-
-            tag_data.setdefault("tag", tag)
-            tag_data.setdefault("auto", True)
-            tag_data.setdefault("learnings", [])
-
-            # Check for similar existing learning
+            _touch(tag)
+            tag_data = tag_cache[tag]
             existing_learnings = tag_data["learnings"]
             similar = find_similar(existing_learnings, learning.get("rule", ""))
 
             if similar is not None:
-                # Reinforce existing learning
+                # Reinforce existing learning in place (learnings list does
+                # NOT grow — count it as a placement so reconcile matches).
                 idx, sim = similar
                 existing = existing_learnings[idx]
                 existing["reinforced"] = existing.get("reinforced", 0) + 1
-                # Boost confidence
                 current_conf = existing.get("confidence", 0.5)
                 existing["confidence"] = min(1.0, current_conf + 0.05)
                 existing["last_used"] = datetime.utcnow().strftime("%Y-%m-%d")
-
-                # Update why if new one is more detailed
                 if len(learning.get("why", "")) > len(existing.get("why", "")):
                     existing["why"] = learning["why"]
-
-                save_tag_file(tier_dir, tag_data)
-                count = len(tag_data["learnings"])
-                summary = _generate_summary(tag_data["learnings"])
-                update_index_tag(index, tag, tag_file_name, count, summary)
                 placed = True
+                placed_count += 1
                 break
             else:
-                # Add new learning
+                # Append new learning to the in-memory tag state.
                 tag_data["learnings"].append(learning)
-                save_tag_file(tier_dir, tag_data)
-                count = len(tag_data["learnings"])
-                summary = _generate_summary(tag_data["learnings"])
-                update_index_tag(index, tag, tag_file_name, count, summary)
                 placed = True
+                placed_count += 1
                 break
 
         if not placed:
             remaining.append(learning)
 
-    # Save any unplaced back to pending
-    save_pending(tier_dir, remaining)
+    # --- CR-D2 batched write phase: one save + summary + index per tag. -----
+    failure_msg = None
+    try:
+        for tag, tag_data in tag_cache.items():
+            tag_file_name = f"{tag}.yaml"
+            save_tag_file(tier_dir, tag_data)
+            count = len(tag_data["learnings"])
+            summary = _generate_summary(tag_data["learnings"])
+            update_index_tag(index, tag, tag_file_name, count, summary)
+    except Exception as exc:
+        # A raised save_tag_file (or any mid-batch failure) triggers the
+        # transactional rollback below (CR-D4).
+        failure_msg = f"batched tag write raised: {exc!r}"
 
-    # Save updated index
+    # --- CR-D3 write-loss verification (re-read each touched tag). ----------
+    if failure_msg is None:
+        ok, msg = _verify_writes(tier_dir, tag_cache)
+        if not ok:
+            failure_msg = msg
+
+    # --- placement/removed sanity check (reinforcement-aware). -------------
+    if failure_msg is None:
+        removed_count = before_count - len(remaining)
+        ok, msg = _reconcile_drain(placed_count, removed_count)
+        if not ok:
+            failure_msg = msg
+
+    # --- CR-D4 atomic rollback on any failure. -----------------------------
+    if failure_msg is not None:
+        # Restore every touched tag file to its pre-drain state, then restore
+        # pending.yaml from its backup, then surface the failure loud.
+        _restore_tag_snapshots(tier_dir, tag_snapshots)
+        if backup_path and os.path.exists(backup_path):
+            try:
+                shutil.copy2(backup_path, os.path.join(tier_dir, "pending.yaml"))
+            except OSError:
+                pass
+        raise RuntimeError(failure_msg)
+
+    # Success: persist the drained pending + updated index.
+    save_pending(tier_dir, remaining)
     save_index(tier_dir, index)
 
 

@@ -31,6 +31,12 @@ def count_top_headers(text: str, key: str = "learnings") -> int:
     Matches the bare header (``learnings:``), the flow-style empty list
     (``learnings: []`` — what ``yaml.safe_dump`` emits for an empty pending),
     and any inline-value form — but NOT indented keys nested inside entries.
+
+    A ``key:`` line inside a literal/folded block scalar (``|`` / ``>``) body
+    is indented under the YAML spec (block scalars require indentation), so it
+    never reaches column 0 and is already excluded. (CR-D6 was investigated and
+    reclassified not-a-bug for valid YAML: a block-scalar body at column 0 is
+    itself malformed YAML that PyYAML mis-parses regardless of this count.)
     """
     pat = f"{key}:"
     return sum(1 for ln in text.splitlines() if ln.startswith(pat))
