@@ -108,3 +108,35 @@ def test_consolidate_does_not_silently_drop_first_block(tmp_path, monkeypatch):
     # And pending.yaml must be UNTOUCHED (not half-drained).
     text = (tmp_path / "pending.yaml").read_text()
     assert text.count("learnings:") >= 2, "pending must not be mutated on corrupt read"
+
+
+def test_load_pending_rejects_json_duplicate_learnings_keys(tmp_path):
+    """CR-D1: a JSON-format pending with duplicate top-level `learnings` keys
+    must NOT be last-key-wins-ed silently. json/yaml.safe_load keep only the
+    last block — the same data-loss class the YAML guard prevents.
+
+    Fixture is hand-written JSON text (NOT json.dumps of a dict): a Python dict
+    literal collapses duplicate keys at construction time, so the only way to
+    simulate an on-disk file that already has dup keys is to write the raw text.
+    """
+    # Two learnings keys in raw JSON text; safe_load keeps only the second.
+    dup_json = (
+        '{"learnings": [{"rule": "a", "tags": ["infra"]}], '
+        '"learnings": [{"rule": "b", "tags": ["backend"]}]}'
+    )
+    (tmp_path / "pending.yaml").write_text(dup_json)
+    try:
+        storage.load_pending(str(tmp_path))
+        assert False, "expected PendingCorruptError for JSON dup-key"
+    except PendingCorruptError:
+        pass  # any invariant failure is acceptable
+
+
+def test_load_pending_accepts_clean_json_pending(tmp_path):
+    """CR-D1 non-regression: a valid single-key JSON pending still loads."""
+    import json
+    clean = json.dumps({"learnings": [{"rule": "ok", "tags": ["config"]}]})
+    (tmp_path / "pending.yaml").write_text(clean)
+    items = storage.load_pending(str(tmp_path))
+    assert len(items) == 1
+    assert items[0]["rule"] == "ok"

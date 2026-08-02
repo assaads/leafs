@@ -710,6 +710,29 @@ def load_pending(tier_dir):
             # If the guard module is unavailable, fall through to the parser
             # (do not hard-block on a missing dependency).
             pass
+    else:
+        # CR-D1: JSON-format pending. The YAML-block guard above does not apply,
+        # but a duplicate top-level `learnings` key is the same last-key-wins
+        # data-loss class (json/yaml.safe_load keep only the last block). Detect
+        # it via object_pairs_hook (returns pairs as a list instead of collapsing
+        # into a dict) and refuse it loudly.
+        try:
+            import json
+            pairs = json.JSONDecoder(object_pairs_hook=list).decode(text)
+            if isinstance(pairs, list):
+                dup = [k for k, _ in pairs if k == "learnings"]
+                if len(dup) > 1:
+                    raise PendingCorruptError(
+                        f"{path}: duplicate top-level `learnings` key in JSON "
+                        f"({len(dup)} occurrences). Repair with: "
+                        f"python3 scripts/reconcile_dup_headers.py '{path}'"
+                    )
+        except PendingCorruptError:
+            raise
+        except (ValueError, json.JSONDecodeError):
+            # Not valid JSON — fall through to yaml.safe_load, which handles
+            # both YAML and JSON and returns [] on unparseable input below.
+            pass
     try:
         data = yaml.safe_load(text)
     except (OSError, yaml.YAMLError):

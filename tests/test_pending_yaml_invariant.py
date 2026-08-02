@@ -101,3 +101,38 @@ def test_count_rule_items_tolerates_both_indents():
     two_indent = "learnings:\n  - rule: a\n  - rule: b\n"  # hand style
     assert count_rule_items(zero_indent) == 2
     assert count_rule_items(two_indent) == 2
+
+
+def test_indented_block_scalar_body_not_counted_as_header():
+    """A ``learnings:`` line inside a properly-indented ``why: |`` block scalar
+    body is NOT a top-level header (CR-D6 investigation). Block-scalar bodies
+    are indented under the YAML spec, so they never reach column 0 and are
+    already excluded by the column-0 ``startswith`` check.
+    """
+    block_scalar = textwrap.dedent(
+        """\
+        learnings:
+          - rule: x
+            tags: [infra]
+            why: |
+              learnings: this line is indented block-scalar content, not a header
+        """
+    )
+    assert count_top_headers(block_scalar) == 1
+
+
+def test_invariant_passes_indented_block_scalar_file(tmp_path):
+    """End-to-end: a valid file with an indented block-scalar body passes."""
+    block_scalar = textwrap.dedent(
+        """\
+        learnings:
+          - rule: x
+            tags: [infra]
+            why: |
+              learnings: inside the indented block scalar
+        """
+    )
+    p = tmp_path / "pending.yaml"
+    p.write_text(block_scalar)
+    ok, msg = check_pending_invariant(str(p))
+    assert ok, f"indented block-scalar file should pass invariant, got: {msg}"
