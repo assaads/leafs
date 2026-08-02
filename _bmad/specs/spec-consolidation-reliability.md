@@ -45,6 +45,7 @@ fraud_notes:
   - 'Weakened-test scan: 2 grep hits both confirmed false positives — (1) a comment describing SystemExit/BaseException, (2) print(status_report()) which is the intended --check output. No assert true / .skip / deleted-assertion patterns.'
   - 'AC coverage: every Issue (2/3/5-read/8) has multiple asserting tests; all 4 new test files assert substantively (tight regex / exact-empty / state comparisons).'
   - 'No production debris (no debug print/pdb/breakpoint in scripts/); throwaway /tmp/leafs-prefix worktree removed after the F1 proof. Commit lineage verified: all 6 commits on fix/consolidation-reliability, none on master.'
+  - 'DEFERRED-ITEMS ROUND (CR-D1..D6): suite re-verified 927 passed, 3 skipped (919 + 8 new). CR-D4 atomic-rollback regression tests (test_crd4_atomic_tag_rollback_on_forced_mismatch, test_crd4_reinforce_rollback_no_double_reinforce) proven genuine via throwaway-worktree at pre-redesign commit 730ec0e — both FAIL there (tag file left dirty, confidence/reinforced not rolled back) and PASS post-redesign. CR-D6 (block-scalar) reclassified reject (not-a-bug for valid YAML: indented block-scalar bodies never reach column 0); regression tests added documenting correct behavior. CR-D1 (JSON dup-key) empirically confirmed fixed (raw-text JSON dup keys now raise PendingCorruptError).'
 ---
 
 <frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
