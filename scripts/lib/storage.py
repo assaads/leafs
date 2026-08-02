@@ -1127,9 +1127,10 @@ def _reconcile_drain(placed_count, removed_count):
     a removed=1) and false-positive wedged the queue on every run. Explicit
     placement counting is accurate for both branches.
 
-    A genuine write-loss (save_tag_file truncated/dropped the write) will still
-    be caught in the rare case where placed_count was incremented but the
-    entries never reached disk. Returns (ok, message).
+    Returns (ok, message). NOTE: with the batched transactional drain, a
+    genuine write-loss (save_tag_file silently dropped the write) is caught
+    earlier by `_verify_writes` (CR-D3 re-read check); this helper is now the
+    second-line placement/removed sanity check.
     """
     if placed_count != removed_count:
         return False, (f"drain reconciliation failed: removed {removed_count} "
@@ -1137,12 +1138,73 @@ def _reconcile_drain(placed_count, removed_count):
     return True, ""
 
 
+def _verify_writes(tier_dir, tag_cache):
+    """CR-D3: re-read each touched tag file and confirm the persisted learnings
+    count matches the in-memory count we intended to write.
+
+    `save_tag_file` wraps `_write_file` which SILENTLY swallows OSError and
+    never raises — so an in-memory `placed_count` was already incremented
+    regardless of what reached disk. The previous reconcile (placed==removed)
+    could not detect a silent truncation. Since the batched drain now writes
+    each tag file exactly once, this re-read is cheap and unambiguous: compare
+    `len(reloaded.learnings)` to the in-memory `len(tag_cache[tag].learnings)`
+    we just wrote. Returns (ok, message).
+    """
+    for tag, tag_data in tag_cache.items():
+        intended = len(tag_data.get("learnings", []))
+        reloaded = load_tag_file(tier_dir, f"{tag}.yaml")
+        persisted = len(reloaded.get("learnings", []))
+        if persisted != intended:
+            return False, (f"write-loss detected for tag '{tag}': intended "
+                           f"{intended} learnings on disk but reloaded "
+                           f"{persisted}")
+    return True, ""
+
+
+def _restore_tag_snapshots(tier_dir, tag_snapshots):
+    """CR-D4: restore every touched tag file to its pre-drain state, making the
+    drain a true transaction with a durable undo.
+
+    `tag_snapshots[tag] = (pre_drain_bytes_or_None, pre_drain_count)`. If the
+    snapshot bytes are None the tag file did not exist before this drain (we
+    created it) -> delete it. Otherwise write the bytes back verbatim. Errors
+    are best-effort (mirror _backup_pending's swallow-OSError philosophy) but
+    we re-attempt every file rather than aborting the rollback midway.
+    """
+    for tag, (pre_bytes, _pre_count) in tag_snapshots.items():
+        path = os.path.join(tier_dir, f"{tag}.yaml")
+        try:
+            if pre_bytes is None:
+                # We created this file during the drain; remove it to restore
+                # the pre-drain "did not exist" state.
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(pre_bytes)
+        except OSError:
+            pass
+
+
 def consolidate_pending(tier_dir):
     """Merge all pending learnings into appropriate tag files.
 
-    Applies deduplication and auto-promotion. Backs up pending.yaml before
-    draining and reconciles that entries removed from pending actually
-    persisted into tag files; on mismatch, restores pending and raises.
+    Applies deduplication and auto-promotion. The drain is a BATCHED
+    TRANSACTIONAL write:
+
+    - CR-D2 (perf): placements accumulate in-memory per tag (`tag_cache`);
+      each tag file is written ONCE after the loop (one _generate_summary +
+      one save_tag_file per tag), not once per append.
+    - CR-D3 (correctness): after the batched writes, each touched tag file is
+      re-read and its persisted learnings count is checked against what we
+      intended (`_verify_writes`). This catches a silent save_tag_file
+      write-loss that the in-memory placed_count could not see.
+    - CR-D4 (atomicity): each touched tag file is snapshotted BEFORE the
+      drain mutates it; on ANY failure (write-loss, reconcile mismatch, or a
+      raised save_tag_file mid-batch), ALL touched tag files are restored
+      from their snapshots AND pending.yaml is restored from its backup, then
+      a RuntimeError is raised. The drain is fully undoable — a retry will
+      not double-append or double-reinforce.
     """
     pending = load_pending(tier_dir)  # may raise PendingCorruptError (Task C)
     if not pending:
@@ -1155,14 +1217,39 @@ def consolidate_pending(tier_dir):
     index.setdefault("tags", {})
 
     remaining = []
-    # Track placements explicitly so reconciliation is reinforcement-aware.
-    # placed_count increments on BOTH the append branch (new learning) AND the
-    # reinforcement branch (fingerprint match mutates an existing entry in
-    # place — does NOT grow the learnings list, so a tag-file-count delta
-    # would see placed=0 for removed=1 and false-positive wedge the queue).
+    # placed_count: reinforcement-aware placement counter (append + reinforce).
     placed_count = 0
+    # CR-D2: accumulate per-tag state in memory; write once per tag after loop.
+    tag_cache = {}
+    # CR-D4: snapshot each touched tag file's pre-drain bytes for rollback.
+    # tag -> (pre_drain_bytes_or_None, pre_drain_count)
+    tag_snapshots = {}
 
     from scripts.lib.governance import classify, enforce_preference_scope
+
+    def _touch(tag):
+        """Lazily load + snapshot a tag the first time this drain mutates it."""
+        if tag in tag_cache:
+            return
+        tag_data = load_tag_file(tier_dir, f"{tag}.yaml")
+        tag_data.setdefault("tag", tag)
+        tag_data.setdefault("auto", True)
+        tag_data.setdefault("learnings", [])
+        tag_cache[tag] = tag_data
+        # Snapshot the raw pre-drain bytes once (None => file did not exist).
+        path = os.path.join(tier_dir, f"{tag}.yaml")
+        try:
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    pre_bytes = f.read()
+                pre_count = len(tag_data.get("learnings", []))
+            else:
+                pre_bytes = None
+                pre_count = 0
+        except OSError:
+            pre_bytes = None
+            pre_count = 0
+        tag_snapshots[tag] = (pre_bytes, pre_count)
 
     for learning in pending:
         tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
@@ -1182,49 +1269,31 @@ def consolidate_pending(tier_dir):
         # Add fingerprint
         learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))
 
-        # Try each detected tag
+        # Try each detected tag (mutate tag_cache only — NO writes in the loop).
         placed = False
         for tag in tags:
-            tag_file_name = f"{tag}.yaml"
-            tag_data = load_tag_file(tier_dir, tag_file_name)
-
-            tag_data.setdefault("tag", tag)
-            tag_data.setdefault("auto", True)
-            tag_data.setdefault("learnings", [])
-
-            # Check for similar existing learning
+            _touch(tag)
+            tag_data = tag_cache[tag]
             existing_learnings = tag_data["learnings"]
             similar = find_similar(existing_learnings, learning.get("rule", ""))
 
             if similar is not None:
-                # Reinforce existing learning (in place; learnings list does
+                # Reinforce existing learning in place (learnings list does
                 # NOT grow — count it as a placement so reconcile matches).
                 idx, sim = similar
                 existing = existing_learnings[idx]
                 existing["reinforced"] = existing.get("reinforced", 0) + 1
-                # Boost confidence
                 current_conf = existing.get("confidence", 0.5)
                 existing["confidence"] = min(1.0, current_conf + 0.05)
                 existing["last_used"] = datetime.utcnow().strftime("%Y-%m-%d")
-
-                # Update why if new one is more detailed
                 if len(learning.get("why", "")) > len(existing.get("why", "")):
                     existing["why"] = learning["why"]
-
-                save_tag_file(tier_dir, tag_data)
-                count = len(tag_data["learnings"])
-                summary = _generate_summary(tag_data["learnings"])
-                update_index_tag(index, tag, tag_file_name, count, summary)
                 placed = True
                 placed_count += 1
                 break
             else:
-                # Add new learning
+                # Append new learning to the in-memory tag state.
                 tag_data["learnings"].append(learning)
-                save_tag_file(tier_dir, tag_data)
-                count = len(tag_data["learnings"])
-                summary = _generate_summary(tag_data["learnings"])
-                update_index_tag(index, tag, tag_file_name, count, summary)
                 placed = True
                 placed_count += 1
                 break
@@ -1232,26 +1301,47 @@ def consolidate_pending(tier_dir):
         if not placed:
             remaining.append(learning)
 
-    removed_count = before_count - len(remaining)
-    ok, msg = _reconcile_drain(placed_count, removed_count)
-    if not ok:
-        # ABORT: restore pending from backup and raise loud (Task A surfaces it).
-        # NOTE: with reinforcement-aware placement counting (placed_count), a
-        # genuine mismatch is now rare (true write-loss where save_tag_file
-        # dropped the entry but placed_count was incremented). On such a
-        # mismatch, partial tag writes are NOT rolled back — the RuntimeError
-        # surfaces it for manual review rather than silently masking it.
+    # --- CR-D2 batched write phase: one save + summary + index per tag. -----
+    failure_msg = None
+    try:
+        for tag, tag_data in tag_cache.items():
+            tag_file_name = f"{tag}.yaml"
+            save_tag_file(tier_dir, tag_data)
+            count = len(tag_data["learnings"])
+            summary = _generate_summary(tag_data["learnings"])
+            update_index_tag(index, tag, tag_file_name, count, summary)
+    except Exception as exc:
+        # A raised save_tag_file (or any mid-batch failure) triggers the
+        # transactional rollback below (CR-D4).
+        failure_msg = f"batched tag write raised: {exc!r}"
+
+    # --- CR-D3 write-loss verification (re-read each touched tag). ----------
+    if failure_msg is None:
+        ok, msg = _verify_writes(tier_dir, tag_cache)
+        if not ok:
+            failure_msg = msg
+
+    # --- placement/removed sanity check (reinforcement-aware). -------------
+    if failure_msg is None:
+        removed_count = before_count - len(remaining)
+        ok, msg = _reconcile_drain(placed_count, removed_count)
+        if not ok:
+            failure_msg = msg
+
+    # --- CR-D4 atomic rollback on any failure. -----------------------------
+    if failure_msg is not None:
+        # Restore every touched tag file to its pre-drain state, then restore
+        # pending.yaml from its backup, then surface the failure loud.
+        _restore_tag_snapshots(tier_dir, tag_snapshots)
         if backup_path and os.path.exists(backup_path):
             try:
                 shutil.copy2(backup_path, os.path.join(tier_dir, "pending.yaml"))
             except OSError:
                 pass
-        raise RuntimeError(msg)
+        raise RuntimeError(failure_msg)
 
-    # Save any unplaced back to pending
+    # Success: persist the drained pending + updated index.
     save_pending(tier_dir, remaining)
-
-    # Save updated index
     save_index(tier_dir, index)
 
 

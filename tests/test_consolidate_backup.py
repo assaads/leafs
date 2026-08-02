@@ -115,3 +115,165 @@ def test_reinforcement_drains_without_false_mismatch(tmp_path):
     tag_after = _json.loads((tmp_path / "infra.yaml").read_text())
     assert tag_after["learnings"][0]["reinforced"] == 2  # was 1, now 2 — NOT inflated
     assert len(tag_after["learnings"]) == 1  # still ONE entry, no duplicate append
+
+
+# ---------------------------------------------------------------------------
+# CR-D2/D3/D4 — batched transactional drain (one coherent redesign).
+# ---------------------------------------------------------------------------
+
+
+def _seed_tag_json(tier_dir, tag, learnings):
+    """Write a tag file directly as JSON (the on-disk format save_tag_file uses).
+
+    Tests pre-seed tag files so they can assert rollback restored the exact
+    pre-drain state.
+    """
+    import json as _json
+    data = {"tag": tag, "auto": True, "learnings": learnings}
+    (Path(tier_dir) / f"{tag}.yaml").write_text(
+        _json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    )
+
+
+def test_crd2_summary_computed_once_per_tag(tmp_path, monkeypatch):
+    """CR-D2 (perf): draining N entries into ONE tag triggers exactly ONE
+    _generate_summary call for that tag (batched write), not N calls.
+
+    Current code calls _generate_summary inside the per-learning loop after
+    every append -> 5 calls for 5 entries -> this test FAILS on current code.
+    """
+    # Replace _generate_summary with a pure counter (return value unused by
+    # index for these assertions; we only count calls).
+    calls = {"n": 0}
+    monkeypatch.setattr(storage, "_generate_summary", lambda ls: (
+        calls.__setitem__("n", calls["n"] + 1) or "stub"))
+
+    _write_pending(
+        tmp_path,
+        [{"rule": f"rule-{i}", "tags": ["infra"]} for i in range(5)],
+    )
+    storage.consolidate_pending(str(tmp_path))
+
+    # One batched write -> exactly one _generate_summary call for the tag.
+    assert calls["n"] == 1, (
+        f"expected 1 batched _generate_summary call, got {calls['n']}"
+    )
+
+
+def test_crd3_write_loss_detected_and_pending_restored(tmp_path, monkeypatch):
+    """CR-D3 (correctness): if save_tag_file silently drops the just-appended
+    learning from the persisted file, consolidate_pending MUST detect the
+    write-loss (re-read + count check) and raise — and roll back pending.yaml.
+
+    Current code increments placed_count in-memory regardless of what
+    save_tag_file wrote, so the placed==removed check passes spuriously and
+    NO raise occurs -> this test FAILS on current code.
+    """
+    real_save_tag_file = storage.save_tag_file
+
+    def truncating_save(tier_dir, tag_data):
+        # Drop the LAST appended learning from what gets persisted, but only
+        # when there is more than one learning (so the very first append still
+        # lands to give us a starting state). This simulates a silent write
+        # truncation that does NOT raise.
+        if len(tag_data.get("learnings", [])) > 1:
+            truncated = dict(tag_data)
+            truncated["learnings"] = list(tag_data["learnings"])[:-1]
+            return real_save_tag_file(tier_dir, truncated)
+        return real_save_tag_file(tier_dir, tag_data)
+
+    monkeypatch.setattr(storage, "save_tag_file", truncating_save)
+
+    _write_pending(
+        tmp_path,
+        [{"rule": "first-rule", "tags": ["infra"]},
+         {"rule": "second-rule", "tags": ["infra"]}],
+    )
+    original_pending = (tmp_path / "pending.yaml").read_text()
+
+    import pytest
+    with pytest.raises(RuntimeError):
+        storage.consolidate_pending(str(tmp_path))
+
+    # CR-D4 corollary: pending.yaml must be RESTORED (not emptied) on the
+    # write-loss-driven rollback.
+    assert (tmp_path / "pending.yaml").read_text() == original_pending
+
+
+def test_crd4_atomic_tag_rollback_on_forced_mismatch(tmp_path, monkeypatch):
+    """CR-D4 (atomicity): on a reconcile mismatch, EVERY touched tag file is
+    restored to its pre-drain state — not just pending.yaml.
+
+    Pre-seed a tag with 1 learning; drain a pending entry that APPENDS a 2nd.
+    Sabotage reconcile to force-fail. After the raise, the tag file must still
+    hold exactly the 1 original learning (the append was rolled back).
+
+    Current code leaves the tag file dirty (2 entries) -> test FAILS on it.
+    """
+    _seed_tag_json(
+        tmp_path, "infra",
+        [{"rule": "original-rule", "tags": ["infra"], "reinforced": 0}],
+    )
+    pre_drain_tag = (tmp_path / "infra.yaml").read_text()
+
+    _write_pending(tmp_path, [{"rule": "new-rule", "tags": ["infra"]}])
+    original_pending = (tmp_path / "pending.yaml").read_text()
+
+    # Deterministic forced failure of the reconcile step (triggers rollback).
+    monkeypatch.setattr(
+        storage, "_reconcile_drain",
+        lambda placed, removed: (False, "forced mismatch"))
+
+    import pytest
+    with pytest.raises(RuntimeError):
+        storage.consolidate_pending(str(tmp_path))
+
+    # Tag file restored to pre-drain bytes (still ONE learning, not two).
+    assert (tmp_path / "infra.yaml").read_text() == pre_drain_tag
+    import json as _json
+    tag_after = _json.loads((tmp_path / "infra.yaml").read_text())
+    assert len(tag_after["learnings"]) == 1
+    assert tag_after["learnings"][0]["rule"] == "original-rule"
+    # pending.yaml restored too.
+    assert (tmp_path / "pending.yaml").read_text() == original_pending
+
+
+def test_crd4_reinforce_rollback_no_double_reinforce(tmp_path, monkeypatch):
+    """CR-D4 subtle case: an in-place REINFORCEMENT that gets rolled back must
+    NOT leave the reinforced/confidence fields inflated on disk. The next run
+    would otherwise re-reinforce and double-count.
+
+    Pre-seed a tag with a learning (reinforced=1); drain a pending entry with
+    the SAME rule (reinforcement path) but force reconcile to fail. After the
+    raise, the on-disk learning must still show reinforced=1 (NOT 2).
+
+    Current code mutates in place + saves inside the loop, then only restores
+    pending.yaml on mismatch -> tag file is left with reinforced=2 ->
+    test FAILS on it.
+    """
+    rule = "Always commit feature branches before merging to main"
+    _seed_tag_json(
+        tmp_path, "infra",
+        [{"rule": rule, "tags": ["infra"], "reinforced": 1,
+          "confidence": 0.9, "last_used": "2026-08-01"}],
+    )
+    pre_drain_tag = (tmp_path / "infra.yaml").read_text()
+
+    _write_pending(tmp_path, [{"rule": rule, "tags": ["infra"]}])
+    original_pending = (tmp_path / "pending.yaml").read_text()
+
+    monkeypatch.setattr(
+        storage, "_reconcile_drain",
+        lambda placed, removed: (False, "forced mismatch"))
+
+    import pytest
+    with pytest.raises(RuntimeError):
+        storage.consolidate_pending(str(tmp_path))
+
+    # Tag file byte-identical to pre-drain (full restore, not partial).
+    assert (tmp_path / "infra.yaml").read_text() == pre_drain_tag
+    import json as _json
+    tag_after = _json.loads((tmp_path / "infra.yaml").read_text())
+    assert tag_after["learnings"][0]["reinforced"] == 1  # NOT 2
+    assert tag_after["learnings"][0]["confidence"] == 0.9  # NOT 0.95
+    assert (tmp_path / "pending.yaml").read_text() == original_pending
