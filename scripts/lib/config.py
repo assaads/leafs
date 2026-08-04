@@ -112,6 +112,25 @@ CONFIG_DEFAULTS = {
     "stage3_projects": 3,
     "stage3_confidence": 0.9,
     "permanent_floor": 0.7,
+
+    # NEW: Layer-4 mental-model extractor (see docs/superpowers/specs/2026-08-04-layer4-mental-model-extractor-design.md)
+    "layer4_enabled": True,
+    "layer4_executor": "B",                 # "B" (inline, default) | "A" (proposal) | "C" (subprocess API)
+    "layer4_inline_trigger": True,          # refine existing propose_diff_patterns/patterns output
+    "layer4_sweep_trigger": True,           # throttled structural sweep
+    "layer4_sweep_interval": 300,           # seconds (matches evolve cadence)
+    "layer4_min_instances": 3,              # never abstract from <3 (Rule of Three)
+    "layer4_min_domains": 2,                # meta-learning task-diversity guard
+    "layer4_validation": "soft",            # "soft" | "strict" | "threshold"
+    "layer4_promotion_4b_reinforcements": 2,
+    "layer4_meta_habits_min_dispositions": 2,
+    "layer4_meta_habits_interval_runs": 144,
+    "layer4_prompt_dir": "",                # empty → use repo-bundled default
+    "layer4_prompt_file": "synthesize.md",
+    "layer4_claude_md_sync": True,
+    "layer4_claude_md_anchor": "## Pattern Classes",
+    "layer4_api_command": "claude -p",      # executor C only
+    "layer4_api_timeout": 60,
 }
 
 

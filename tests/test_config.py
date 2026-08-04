@@ -289,3 +289,13 @@ class TestRetrievalBudgetSplit:
         assert cfg["retrieval"]["mode"] == "hybrid"
         assert "max_lines" in cfg["retrieval"]
         assert "entry_chars" in cfg["retrieval"]
+
+
+def test_layer4_defaults_present():
+    from scripts.lib.config import CONFIG_DEFAULTS
+    assert CONFIG_DEFAULTS["layer4_enabled"] is True
+    assert CONFIG_DEFAULTS["layer4_executor"] == "B"
+    assert CONFIG_DEFAULTS["layer4_validation"] == "soft"
+    assert CONFIG_DEFAULTS["layer4_claude_md_sync"] is True
+    assert CONFIG_DEFAULTS["layer4_min_instances"] == 3
+    assert CONFIG_DEFAULTS["layer4_min_domains"] == 2
