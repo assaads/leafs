@@ -15,7 +15,8 @@ PROPOSAL_TYPES = ("promotion", "merge", "contradiction", "refinement", "pattern"
 
 _NON_TAG_FILES = ("index.yaml", "pending.yaml", "_uncategorized.yaml",
                   "_archive.yaml", "config.yaml", "leafs-config.yaml",
-                  "patterns.yaml", "_proposals.yaml", "_decisions.yaml")
+                  "patterns.yaml", "_proposals.yaml", "_decisions.yaml",
+                  "mental_models.yaml", "meta_habits.yaml")
 
 
 # ---------------------------------------------------------------------------
