@@ -180,6 +180,31 @@ Proposals land in `~/.claude/learnings/_proposals.yaml`. Every decision is
 appended to `~/.claude/learnings/_decisions.yaml` for audit. Only archival
 mutates the store, and it is reversible (`_archive.yaml`).
 
+### Layer 4: Mental-Model Extraction
+
+Above pattern detection, LeaFS extracts **transferable mental models** — the
+general "way of thinking" that connects many bugs that aren't the same bug
+but come from the same place, even across domains that share no vocabulary.
+Example: `.env` parsing, `ansible-pull` dirty-tree, and sync-`mtime` drift
+share zero keywords but one relational skeleton ("a shared artifact crossing
+a tool boundary silently means different things to each side"). Layer-4
+clusters such incidents and names the class ("audit the seam"), then promotes
+proven ones to general habits (4b) and meta-habits (5).
+
+- **Three executors** (`layer4_executor`): `B` (default — Claude-in-session
+  does the synthesis via an injected prompt), `A` (proposal-only, you
+  synthesize), `C` (subprocess LLM call).
+- **Soft validation gate** (`layer4_validation: "soft"`): always proposes;
+  tags `validated` / `provisional` / `weak`; never silently drops.
+- **Auto-sync**: validated models are written into a guarded
+  `<!-- leafs:auto-pattern-classes -->` block in `~/.claude/CLAUDE.md`
+  (idempotent, conflict-aborting — your hand-edits outside the markers are
+  never touched).
+- **Editable prompt**: `config/layer4_prompts/synthesize.md` (override via
+  `layer4_prompt_dir`).
+
+See `docs/superpowers/specs/2026-08-04-layer4-mental-model-extractor-design.md`.
+
 ### Step-Level Failure Attribution
 
 When a correction is captured, LeaFS attributes it to the most recent step in
