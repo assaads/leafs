@@ -118,3 +118,26 @@ class TestDisconfirmationDecay:
         result = mm.apply_disconfirmation(tier, m)
         assert result["reinforced"] == 0
         assert result["validation_status"] == "weak"
+
+
+class TestMetaHabits:
+    def test_proposes_meta_habit_when_two_dispositions_validated(self, tmp_path):
+        tier = _tier(tmp_path)
+        mm.save_mental_models(tier, [
+            {"id": "MM1", "level": "4b", "name": "seam", "disposition": "d1",
+             "validation_status": "validated"},
+            {"id": "MM2", "level": "4b", "name": "cache", "disposition": "d2",
+             "validation_status": "validated"},
+        ])
+        habits = mm.propose_meta_habits(tier, min_dispositions=2, now="2026-08-04")
+        assert len(habits) == 1
+        assert habits[0]["level"] == "5"
+        assert set(habits[0]["derived_from_dispositions"]) == {"MM1", "MM2"}
+        assert habits[0]["validation_status"] == "provisional"
+
+    def test_no_meta_habit_below_threshold(self, tmp_path):
+        tier = _tier(tmp_path)
+        mm.save_mental_models(tier, [
+            {"id": "MM1", "level": "4b", "disposition": "d1", "validation_status": "validated"},
+        ])
+        assert mm.propose_meta_habits(tier, min_dispositions=2) == []

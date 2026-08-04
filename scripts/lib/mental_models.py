@@ -150,3 +150,51 @@ def apply_disconfirmation(tier_dir, model: dict) -> dict:
         return updated
     except Exception:
         return model
+
+
+# ---------------------------------------------------------------------------
+# Level 5: MetaHabit proposal (a hypothesis, validated only predictively)
+# ---------------------------------------------------------------------------
+
+def _fp(ids):
+    import hashlib
+    raw = ",".join(sorted(str(i) for i in ids))
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def propose_meta_habits(tier_dir, min_dispositions: int = 2, now=None):
+    """When >= min_dispositions validated 4b dispositions accumulate, propose
+    ONE MetaHabit that asks 'what stance produced these dispositions?'
+
+    The MetaHabit is born 'provisional'. It only becomes 'validated' later when
+    a NEW disposition forms that this MetaHabit would have predicted. Returns a
+    list with at most one proposed MetaHabit dict. Never raises.
+    """
+    try:
+        models = load_mental_models(tier_dir)
+        validated_dispositions = [m for m in models
+                                  if m.get("level") == "4b"
+                                  and m.get("validation_status") == "validated"
+                                  and m.get("disposition")]
+        if len(validated_dispositions) < min_dispositions:
+            return []
+        existing = load_meta_habits(tier_dir)
+        if any(h.get("validation_status") == "provisional" for h in existing):
+            return []  # don't stack provisional meta-habits
+        ids = [m.get("id") for m in validated_dispositions]
+        return [{
+            "id": "MH-" + _fp(ids),
+            "level": "5",
+            "stance": ("At every boundary between systems, assume they disagree "
+                       "about meaning until proven otherwise."),
+            "when_to_apply": "Any integration, sync, mirror, vendoring, bind-mount, "
+                             "env-overlay, reverse proxy.",
+            "derived_from_dispositions": ids,
+            "prediction": "Future integration work will keep surfacing "
+                          "seam/boundary-class traps.",
+            "validation_status": "provisional",
+            "predictive_confirmations": [],
+            "created": now,
+        }]
+    except Exception:
+        return []
