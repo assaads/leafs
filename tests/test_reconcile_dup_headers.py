@@ -69,3 +69,47 @@ def test_reconcile_recovers_safe_load_visibility(tmp_path):
     rec.reconcile_duplicate_headers(p)
     after = len((yaml.safe_load(p.read_text()) or {}).get("learnings") or [])
     assert after == 3  # all unique items now visible
+
+
+class TestMatcherFix:
+    """2026-08-16 incident: validator counts `learnings: []` as a header,
+    reconcile didn't — repair no-oped on the exact corruption it exists for."""
+
+    def test_repairs_flow_empty_header_above_real_block(self, tmp_path):
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            "learnings: []\n"
+            "learnings:\n"
+            '  - rule: "kept lesson"\n'
+            '    why: "w"\n'
+            '    type: "bugfix"\n'
+        )
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["changed"] is True
+        assert rep["headers_before"] == 2
+        assert rep["unioned_items"] == 1
+        text = f.read_text()
+        assert text.count("learnings:") == 1
+        assert "kept lesson" in text
+
+    def test_repairs_flow_empty_header_with_indented_items_no_second_header(self, tmp_path):
+        """Corrupt form B: `learnings: []` + indented items = unparseable whole-file.
+        Salvage must recover the items, not crash."""
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            "learnings: []\n"
+            '  - rule: "salvaged lesson"\n'
+            '    why: "w"\n'
+            '    type: "bugfix"\n'
+        )
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["changed"] is True
+        assert rep["unioned_items"] == 1
+        assert "salvaged lesson" in f.read_text()
+
+    def test_reconcile_is_idempotent_after_repair(self, tmp_path):
+        f = tmp_path / "pending.yaml"
+        f.write_text("learnings: []\nlearnings:\n  - rule: \"x\"\n")
+        rec.reconcile_duplicate_headers(f)
+        rep2 = rec.reconcile_duplicate_headers(f)
+        assert rep2["changed"] is False
