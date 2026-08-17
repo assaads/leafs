@@ -11,6 +11,7 @@ read and the write path.
 """
 
 import textwrap
+from pathlib import Path
 
 from scripts.lib import storage
 
@@ -98,3 +99,42 @@ def test_save_then_load_preserves_types(tmp_path):
     assert out["rule"] == entry["rule"]
     assert out["tags"] == entry["tags"]
     assert out["nested"] == {"a": [1, 2, 3]}
+
+
+class TestPendingLock:
+    """2026-08-16 incident: concurrent sessions' load→append→save races lost
+    lessons and corrupted pending.yaml. append_pending must serialize."""
+
+    def test_append_pending_adds_item_and_single_header(self, tmp_path):
+        storage.append_pending(str(tmp_path), {"rule": "r1", "type": "bugfix"})
+        storage.append_pending(str(tmp_path), {"rule": "r2", "type": "bugfix"})
+        pend = storage.load_pending(str(tmp_path))
+        assert [p["rule"] for p in pend] == ["r1", "r2"]
+        text = (tmp_path / "pending.yaml").read_text()
+        assert text.count("learnings:") == 1
+
+    def test_concurrent_appends_lose_nothing(self, tmp_path):
+        """20 subprocesses x 5 appends each -> all 100 present, header count 1."""
+        import subprocess
+        import sys
+
+        code = textwrap.dedent(f"""
+            import sys
+            sys.path.insert(0, "{Path(__file__).resolve().parents[1]}")
+            sys.path.insert(0, "{Path(__file__).resolve().parents[1] / 'scripts'}")
+            from lib import storage
+            for i in range(5):
+                storage.append_pending("{tmp_path}", {{"rule": f"p{{sys.argv[1]}}-{{i}}", "type": "bugfix"}})
+        """)
+        procs = [subprocess.Popen([sys.executable, "-c", code, str(n)]) for n in range(20)]
+        assert all(p.wait() == 0 for p in procs)
+        pend = storage.load_pending(str(tmp_path))
+        assert len(pend) == 100
+        assert (tmp_path / "pending.yaml").read_text().count("learnings:") == 1
+
+
+class TestAtomicSavePending:
+    def test_save_pending_leaves_no_tmp_and_is_atomic_replace(self, tmp_path):
+        storage.save_pending(str(tmp_path), [{"rule": "x", "type": "bugfix"}])
+        assert list(tmp_path.glob("pending.yaml.tmp*")) == []
+        assert storage.load_pending(str(tmp_path))[0]["rule"] == "x"
