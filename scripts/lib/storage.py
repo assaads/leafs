@@ -10,6 +10,7 @@ helpers. yaml.safe_load parses both YAML and JSON, so legacy JSON pending
 files still read correctly. (Bug B fix; see ~/leafs-corruption-postmortem.md.)
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import re
 import glob as _glob
 import shutil
 import yaml  # pending.yaml is YAML; safe_load parses YAML + JSON (stdlib json.load drops YAML tiers)
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -743,12 +745,43 @@ def load_pending(tier_dir):
     return learnings if isinstance(learnings, list) else []
 
 
+@contextmanager
+def pending_lock(tier_dir):
+    """Exclusive cross-process lock serializing pending.yaml read-modify-write.
+
+    Two live sessions run capture (append) and consolidate (drain) hooks
+    concurrently; the unlocked load→append→save race lost lessons and produced
+    dup-header / flow-empty+indented corruption (2026-08-16, twice, live).
+    """
+    ensure_dir(tier_dir)
+    lock_path = os.path.join(tier_dir, "pending.yaml.lock")
+    fh = open(lock_path, "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+    finally:
+        fh.close()  # closing releases the flock
+
+
+def append_pending(tier_dir, learning):
+    """Append one learning under the exclusive lock (atomic vs other sessions)."""
+    with pending_lock(tier_dir):
+        pending = load_pending(tier_dir)
+        pending.append(learning)
+        save_pending(tier_dir, pending)
+
+
 def save_pending(tier_dir, learnings):
-    """Write pending.yaml with list of learnings (YAML, single header)."""
+    """Write pending.yaml with list of learnings (YAML, single header).
+
+    Atomic (tmp + os.replace): concurrent readers never observe a truncated
+    file, and a crash mid-write cannot destroy the previous queue.
+    """
     path = os.path.join(tier_dir, "pending.yaml")
     try:
         ensure_dir(os.path.dirname(path))
-        with open(path, "w", encoding="utf-8") as f:
+        tmp = path + f".tmp-{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
             yaml.safe_dump(
                 {"learnings": learnings},
                 f,
@@ -756,6 +789,7 @@ def save_pending(tier_dir, learnings):
                 allow_unicode=True,
                 default_flow_style=False,
             )
+        os.replace(tmp, path)
     except OSError:
         pass
 
@@ -877,78 +911,82 @@ def refinement_check(tier_dir, rule, why, threshold=0.6):
     Returns ("refine", existing_learning) if similar but insufficient.
     Returns ("skip", existing_learning) if existing rule would have prevented.
     """
-    from datetime import datetime, timezone
+    # Whole body under the exclusive pending lock: the pending read-modify-write
+    # (load -> conditional reinforce -> save back) must not interleave with a
+    # concurrent append_pending / consolidate_pending (2026-08-16 race).
+    with pending_lock(tier_dir):
+        from datetime import datetime, timezone
 
-    all_learnings = []
-    tag_data_cache = {}  # tag_file -> tag_data (avoid TOCTOU re-load)
+        all_learnings = []
+        tag_data_cache = {}  # tag_file -> tag_data (avoid TOCTOU re-load)
 
-    # Collect from tag files
-    index = load_index(tier_dir)
-    for tag_info in index.get("tags", {}).values():
-        tag_file = tag_info.get("file", "")
-        if tag_file:
-            tag_data = load_tag_file(tier_dir, tag_file)
-            tag_data_cache[tag_file] = tag_data
-            for i, learning in enumerate(tag_data.get("learnings", [])):
-                all_learnings.append(("tag", tag_file, learning, i))
+        # Collect from tag files
+        index = load_index(tier_dir)
+        for tag_info in index.get("tags", {}).values():
+            tag_file = tag_info.get("file", "")
+            if tag_file:
+                tag_data = load_tag_file(tier_dir, tag_file)
+                tag_data_cache[tag_file] = tag_data
+                for i, learning in enumerate(tag_data.get("learnings", [])):
+                    all_learnings.append(("tag", tag_file, learning, i))
 
-    # Collect from pending
-    pending = load_pending(tier_dir)
-    for i, learning in enumerate(pending):
-        all_learnings.append(("pending", None, learning, i))
+        # Collect from pending
+        pending = load_pending(tier_dir)
+        for i, learning in enumerate(pending):
+            all_learnings.append(("pending", None, learning, i))
 
-    if not all_learnings:
-        return None
+        if not all_learnings:
+            return None
 
-    # Find similar at lower threshold
-    rules_only = [l[2] for l in all_learnings]
-    similar = find_similar(rules_only, rule, threshold=threshold)
+        # Find similar at lower threshold
+        rules_only = [l[2] for l in all_learnings]
+        similar = find_similar(rules_only, rule, threshold=threshold)
 
-    if similar is None:
-        return None
+        if similar is None:
+            return None
 
-    idx, sim_score = similar
-    source, tag_file, existing, entry_idx = all_learnings[idx]
+        idx, sim_score = similar
+        source, tag_file, existing, entry_idx = all_learnings[idx]
 
-    # Check if existing rule would have prevented the current issue
-    existing_words = _word_set(existing.get("rule", ""))
-    new_context_words = _word_set(why + " " + rule)
+        # Check if existing rule would have prevented the current issue
+        existing_words = _word_set(existing.get("rule", ""))
+        new_context_words = _word_set(why + " " + rule)
 
-    overlap = len(existing_words & new_context_words)
-    coverage = overlap / len(existing_words) if existing_words else 0
+        overlap = len(existing_words & new_context_words)
+        coverage = overlap / len(existing_words) if existing_words else 0
 
-    if coverage >= 0.5:
-        # Same concept area — existing rule should have caught this but didn't
-        old_conf = existing.get("confidence", 0.5)
-        existing["confidence"] = min(1.0, old_conf + 0.10)
-        old_why = existing.get("why", "")
-        # Cap why field growth — keep last refinement only
-        refined_marker = " [Refined:"
-        if refined_marker in old_why:
-            base_why = old_why[:old_why.index(refined_marker)]
+        if coverage >= 0.5:
+            # Same concept area — existing rule should have caught this but didn't
+            old_conf = existing.get("confidence", 0.5)
+            existing["confidence"] = min(1.0, old_conf + 0.10)
+            old_why = existing.get("why", "")
+            # Cap why field growth — keep last refinement only
+            refined_marker = " [Refined:"
+            if refined_marker in old_why:
+                base_why = old_why[:old_why.index(refined_marker)]
+            else:
+                base_why = old_why
+            existing["why"] = base_why + f" [Refined: bug recurred despite learning — {why}]"
+            existing["last_used"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            existing["reinforced"] = existing.get("reinforced", 0) + 1
+
+            if len(rule) > len(existing.get("rule", "")):
+                existing["rule"] = rule
+
+            # Save back using cached tag_data (no re-load)
+            if source == "tag" and tag_file:
+                td = tag_data_cache[tag_file]
+                if 0 <= entry_idx < len(td.get("learnings", [])):
+                    td["learnings"][entry_idx] = existing
+                save_tag_file(tier_dir, td)
+            elif source == "pending":
+                if 0 <= entry_idx < len(pending):
+                    pending[entry_idx] = existing
+                save_pending(tier_dir, pending)
+
+            return ("refine", existing)
         else:
-            base_why = old_why
-        existing["why"] = base_why + f" [Refined: bug recurred despite learning — {why}]"
-        existing["last_used"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        existing["reinforced"] = existing.get("reinforced", 0) + 1
-
-        if len(rule) > len(existing.get("rule", "")):
-            existing["rule"] = rule
-
-        # Save back using cached tag_data (no re-load)
-        if source == "tag" and tag_file:
-            td = tag_data_cache[tag_file]
-            if 0 <= entry_idx < len(td.get("learnings", [])):
-                td["learnings"][entry_idx] = existing
-            save_tag_file(tier_dir, td)
-        elif source == "pending":
-            if 0 <= entry_idx < len(pending):
-                pending[entry_idx] = existing
-            save_pending(tier_dir, pending)
-
-        return ("refine", existing)
-    else:
-        return ("skip", existing)
+            return ("skip", existing)
 
 
 # ---------------------------------------------------------------------------
@@ -1206,143 +1244,150 @@ def consolidate_pending(tier_dir):
       a RuntimeError is raised. The drain is fully undoable — a retry will
       not double-append or double-reinforce.
     """
-    pending = load_pending(tier_dir)  # may raise PendingCorruptError (Task C)
-    if not pending:
-        return
-
-    before_count = len(pending)
-    backup_path = _backup_pending(tier_dir)
-
-    index = load_index(tier_dir)
-    index.setdefault("tags", {})
-
-    remaining = []
-    # placed_count: reinforcement-aware placement counter (append + reinforce).
-    placed_count = 0
-    # CR-D2: accumulate per-tag state in memory; write once per tag after loop.
-    tag_cache = {}
-    # CR-D4: snapshot each touched tag file's pre-drain bytes for rollback.
-    # tag -> (pre_drain_bytes_or_None, pre_drain_count)
-    tag_snapshots = {}
-
-    from scripts.lib.governance import classify, enforce_preference_scope
-
-    def _touch(tag):
-        """Lazily load + snapshot a tag the first time this drain mutates it."""
-        if tag in tag_cache:
+    # Whole drain under the exclusive pending lock: the load->drain->save span
+    # (including the CR-D4 rollback that restores pending.yaml from its backup)
+    # must not interleave with a concurrent append_pending — an append landing
+    # between load and the queue-emptying save would be silently drained unread
+    # (2026-08-16 lost-update race). Coarser lock, but every pending.yaml write
+    # site in this function is covered.
+    with pending_lock(tier_dir):
+        pending = load_pending(tier_dir)  # may raise PendingCorruptError (Task C)
+        if not pending:
             return
-        tag_data = load_tag_file(tier_dir, f"{tag}.yaml")
-        tag_data.setdefault("tag", tag)
-        tag_data.setdefault("auto", True)
-        tag_data.setdefault("learnings", [])
-        tag_cache[tag] = tag_data
-        # Snapshot the raw pre-drain bytes once (None => file did not exist).
-        path = os.path.join(tier_dir, f"{tag}.yaml")
-        try:
-            if os.path.exists(path):
-                with open(path, "r", encoding="utf-8") as f:
-                    pre_bytes = f.read()
-                pre_count = len(tag_data.get("learnings", []))
-            else:
+
+        before_count = len(pending)
+        backup_path = _backup_pending(tier_dir)
+
+        index = load_index(tier_dir)
+        index.setdefault("tags", {})
+
+        remaining = []
+        # placed_count: reinforcement-aware placement counter (append + reinforce).
+        placed_count = 0
+        # CR-D2: accumulate per-tag state in memory; write once per tag after loop.
+        tag_cache = {}
+        # CR-D4: snapshot each touched tag file's pre-drain bytes for rollback.
+        # tag -> (pre_drain_bytes_or_None, pre_drain_count)
+        tag_snapshots = {}
+
+        from scripts.lib.governance import classify, enforce_preference_scope
+
+        def _touch(tag):
+            """Lazily load + snapshot a tag the first time this drain mutates it."""
+            if tag in tag_cache:
+                return
+            tag_data = load_tag_file(tier_dir, f"{tag}.yaml")
+            tag_data.setdefault("tag", tag)
+            tag_data.setdefault("auto", True)
+            tag_data.setdefault("learnings", [])
+            tag_cache[tag] = tag_data
+            # Snapshot the raw pre-drain bytes once (None => file did not exist).
+            path = os.path.join(tier_dir, f"{tag}.yaml")
+            try:
+                if os.path.exists(path):
+                    with open(path, "r", encoding="utf-8") as f:
+                        pre_bytes = f.read()
+                    pre_count = len(tag_data.get("learnings", []))
+                else:
+                    pre_bytes = None
+                    pre_count = 0
+            except OSError:
                 pre_bytes = None
                 pre_count = 0
-        except OSError:
-            pre_bytes = None
-            pre_count = 0
-        tag_snapshots[tag] = (pre_bytes, pre_count)
+            tag_snapshots[tag] = (pre_bytes, pre_count)
 
-    for learning in pending:
-        tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
-        learning["tags"] = tags
+        for learning in pending:
+            tags = learning.get("tags", detect_tags(text=learning.get("rule", "")))
+            learning["tags"] = tags
 
-        # v4 governance: quality scoring, one-off detection, preference scope, stage.
-        # enforce_stage skips scope-override for preferences so governance's
-        # preference-scope (Plan 03) survives. Order matches Plan 07 Task 3.
-        try:
-            from .stages import enforce_stage
-            learning = enforce_preference_scope(learning)
-            learning = classify(learning)
-            learning = enforce_stage(learning)
-        except Exception:
-            pass
-
-        # Add fingerprint
-        learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))
-
-        # Try each detected tag (mutate tag_cache only — NO writes in the loop).
-        placed = False
-        for tag in tags:
-            _touch(tag)
-            tag_data = tag_cache[tag]
-            existing_learnings = tag_data["learnings"]
-            similar = find_similar(existing_learnings, learning.get("rule", ""))
-
-            if similar is not None:
-                # Reinforce existing learning in place (learnings list does
-                # NOT grow — count it as a placement so reconcile matches).
-                idx, sim = similar
-                existing = existing_learnings[idx]
-                existing["reinforced"] = existing.get("reinforced", 0) + 1
-                current_conf = existing.get("confidence", 0.5)
-                existing["confidence"] = min(1.0, current_conf + 0.05)
-                existing["last_used"] = datetime.utcnow().strftime("%Y-%m-%d")
-                if len(learning.get("why", "")) > len(existing.get("why", "")):
-                    existing["why"] = learning["why"]
-                placed = True
-                placed_count += 1
-                break
-            else:
-                # Append new learning to the in-memory tag state.
-                tag_data["learnings"].append(learning)
-                placed = True
-                placed_count += 1
-                break
-
-        if not placed:
-            remaining.append(learning)
-
-    # --- CR-D2 batched write phase: one save + summary + index per tag. -----
-    failure_msg = None
-    try:
-        for tag, tag_data in tag_cache.items():
-            tag_file_name = f"{tag}.yaml"
-            save_tag_file(tier_dir, tag_data)
-            count = len(tag_data["learnings"])
-            summary = _generate_summary(tag_data["learnings"])
-            update_index_tag(index, tag, tag_file_name, count, summary)
-    except Exception as exc:
-        # A raised save_tag_file (or any mid-batch failure) triggers the
-        # transactional rollback below (CR-D4).
-        failure_msg = f"batched tag write raised: {exc!r}"
-
-    # --- CR-D3 write-loss verification (re-read each touched tag). ----------
-    if failure_msg is None:
-        ok, msg = _verify_writes(tier_dir, tag_cache)
-        if not ok:
-            failure_msg = msg
-
-    # --- placement/removed sanity check (reinforcement-aware). -------------
-    if failure_msg is None:
-        removed_count = before_count - len(remaining)
-        ok, msg = _reconcile_drain(placed_count, removed_count)
-        if not ok:
-            failure_msg = msg
-
-    # --- CR-D4 atomic rollback on any failure. -----------------------------
-    if failure_msg is not None:
-        # Restore every touched tag file to its pre-drain state, then restore
-        # pending.yaml from its backup, then surface the failure loud.
-        _restore_tag_snapshots(tier_dir, tag_snapshots)
-        if backup_path and os.path.exists(backup_path):
+            # v4 governance: quality scoring, one-off detection, preference scope, stage.
+            # enforce_stage skips scope-override for preferences so governance's
+            # preference-scope (Plan 03) survives. Order matches Plan 07 Task 3.
             try:
-                shutil.copy2(backup_path, os.path.join(tier_dir, "pending.yaml"))
-            except OSError:
+                from .stages import enforce_stage
+                learning = enforce_preference_scope(learning)
+                learning = classify(learning)
+                learning = enforce_stage(learning)
+            except Exception:
                 pass
-        raise RuntimeError(failure_msg)
 
-    # Success: persist the drained pending + updated index.
-    save_pending(tier_dir, remaining)
-    save_index(tier_dir, index)
+            # Add fingerprint
+            learning["_fingerprint"] = learning_fingerprint(learning.get("rule", ""))
+
+            # Try each detected tag (mutate tag_cache only — NO writes in the loop).
+            placed = False
+            for tag in tags:
+                _touch(tag)
+                tag_data = tag_cache[tag]
+                existing_learnings = tag_data["learnings"]
+                similar = find_similar(existing_learnings, learning.get("rule", ""))
+
+                if similar is not None:
+                    # Reinforce existing learning in place (learnings list does
+                    # NOT grow — count it as a placement so reconcile matches).
+                    idx, sim = similar
+                    existing = existing_learnings[idx]
+                    existing["reinforced"] = existing.get("reinforced", 0) + 1
+                    current_conf = existing.get("confidence", 0.5)
+                    existing["confidence"] = min(1.0, current_conf + 0.05)
+                    existing["last_used"] = datetime.utcnow().strftime("%Y-%m-%d")
+                    if len(learning.get("why", "")) > len(existing.get("why", "")):
+                        existing["why"] = learning["why"]
+                    placed = True
+                    placed_count += 1
+                    break
+                else:
+                    # Append new learning to the in-memory tag state.
+                    tag_data["learnings"].append(learning)
+                    placed = True
+                    placed_count += 1
+                    break
+
+            if not placed:
+                remaining.append(learning)
+
+        # --- CR-D2 batched write phase: one save + summary + index per tag. -----
+        failure_msg = None
+        try:
+            for tag, tag_data in tag_cache.items():
+                tag_file_name = f"{tag}.yaml"
+                save_tag_file(tier_dir, tag_data)
+                count = len(tag_data["learnings"])
+                summary = _generate_summary(tag_data["learnings"])
+                update_index_tag(index, tag, tag_file_name, count, summary)
+        except Exception as exc:
+            # A raised save_tag_file (or any mid-batch failure) triggers the
+            # transactional rollback below (CR-D4).
+            failure_msg = f"batched tag write raised: {exc!r}"
+
+        # --- CR-D3 write-loss verification (re-read each touched tag). ----------
+        if failure_msg is None:
+            ok, msg = _verify_writes(tier_dir, tag_cache)
+            if not ok:
+                failure_msg = msg
+
+        # --- placement/removed sanity check (reinforcement-aware). -------------
+        if failure_msg is None:
+            removed_count = before_count - len(remaining)
+            ok, msg = _reconcile_drain(placed_count, removed_count)
+            if not ok:
+                failure_msg = msg
+
+        # --- CR-D4 atomic rollback on any failure. -----------------------------
+        if failure_msg is not None:
+            # Restore every touched tag file to its pre-drain state, then restore
+            # pending.yaml from its backup, then surface the failure loud.
+            _restore_tag_snapshots(tier_dir, tag_snapshots)
+            if backup_path and os.path.exists(backup_path):
+                try:
+                    shutil.copy2(backup_path, os.path.join(tier_dir, "pending.yaml"))
+                except OSError:
+                    pass
+            raise RuntimeError(failure_msg)
+
+        # Success: persist the drained pending + updated index.
+        save_pending(tier_dir, remaining)
+        save_index(tier_dir, index)
 
 
 # ---------------------------------------------------------------------------

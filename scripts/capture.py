@@ -22,8 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lib.storage import (
     detect_tags,
     detect_scope,
-    load_pending,
-    save_pending,
+    append_pending,
     ensure_dir,
     global_learnings_dir,
     project_learnings_dir,
@@ -408,9 +407,6 @@ def _write_learning(category, confidence, text, file_paths):
     # Detect tags
     tags = detect_tags(file_paths=file_paths or None, text=text)
 
-    # Load existing pending
-    pending = load_pending(tier_dir)
-
     # Build learning entry
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     # v4 trajectory: at UserPromptSubmit we only see the user's message, so
@@ -479,8 +475,7 @@ def _write_learning(category, confidence, text, file_paths):
     except Exception:
         pass
 
-    pending.append(learning)
-    save_pending(tier_dir, pending)
+    append_pending(tier_dir, learning)
 
     return tier_dir
 

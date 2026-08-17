@@ -13,16 +13,15 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 from lib.diff_categories import classify_fix
 from lib.storage import (
+    append_pending,
     detect_tags,
     detect_scope,
     ensure_dir,
     find_similar,
     global_learnings_dir,
     learning_fingerprint,
-    load_pending,
     project_learnings_dir,
     refinement_check,
-    save_pending,
 )
 
 THROTTLE_SECONDS = 30
@@ -226,9 +225,7 @@ def _write_bug_learning(learning):
 
     entry["_fingerprint"] = learning_fingerprint(entry["rule"])
 
-    pending = load_pending(tier_dir)
-    pending.append(entry)
-    save_pending(tier_dir, pending)
+    append_pending(tier_dir, entry)
 
 
 def main():
