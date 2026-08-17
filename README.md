@@ -296,6 +296,17 @@ flagged for human review unless `auto_propagate: true` (default false).
 <project>/.claude/learnings/      # Project tier (same structure)
 ```
 
+## Concurrency
+
+Multiple live sessions write `pending.yaml` concurrently (capture appends on
+UserPromptSubmit; consolidate drains on PostToolUse). All read-modify-write is
+serialized through an exclusive `fcntl` lock on `pending.yaml.lock`
+(`storage.pending_lock` / `storage.append_pending`), and `save_pending` is an
+atomic tmp+`os.replace`. Hand-appends (agents following user CLAUDE.md
+instructions) can still interleave textually — `reconcile_dup_headers.py`
+detects and repairs every known corruption form, including the flow-empty
+`learnings: []` header variants.
+
 ## Learning Format
 
 Each learning stores a v4 trajectory record — the structured context of the
