@@ -204,3 +204,41 @@ class TestLockRegressionPins:
         # lock released → a follow-up in-process append works
         storage.append_pending(str(tmp_path), {"rule": "after", "type": "bugfix"})
         assert "after" in [x["rule"] for x in storage.load_pending(str(tmp_path))]
+
+
+class TestPatcherRound2:
+    """Round-2 adversarial-review findings (G4/G6)."""
+
+    def test_pending_lock_open_oserror_degrades_to_unlocked(self, tmp_path, monkeypatch):
+        """G4: if the .lock file cannot be opened (e.g. read-only tier dir),
+        pending_lock must yield WITHOUT the lock instead of raising — matching
+        the pre-lock failure envelope (save silently fails on read-only dirs)."""
+        import builtins
+
+        real_open = builtins.open
+
+        def _no_lock(src, *a, **k):
+            if str(src).endswith(".lock"):
+                raise OSError("permission denied")
+            return real_open(src, *a, **k)
+
+        monkeypatch.setattr(builtins, "open", _no_lock)
+        n = storage.append_pending(str(tmp_path), {"rule": "unlocked", "type": "bugfix"})
+        monkeypatch.undo()
+        assert n == 1
+        assert "unlocked" in [x["rule"] for x in storage.load_pending(str(tmp_path))]
+
+    def test_safe_append_pending_honors_custom_path_and_key(self, tmp_path):
+        """G6: a non-pending.yaml path / non-learnings key must NOT be
+        redirected to <parent>/pending.yaml under 'learnings'."""
+        import yaml
+
+        from scripts.lib.safe_pending import safe_append_pending
+
+        f = tmp_path / "other.yaml"
+        f.write_text("rules:\n  - rule: existing\n")
+        n = safe_append_pending(f, {"rule": "generic-entry"}, key="rules")
+        assert n == 2
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+        assert [r["rule"] for r in data["rules"]] == ["existing", "generic-entry"]
+        assert not (tmp_path / "pending.yaml").exists()

@@ -304,7 +304,10 @@ consolidate / refine writers are serialized through an exclusive `fcntl` lock
 on `pending.yaml.lock` (`storage.pending_lock` / `storage.append_pending`),
 `save_pending` is an atomic tmp+`os.replace`, and `reconcile_dup_headers.py`
 takes its own exclusive lock on the target file's `<path>.lock` while
-repairing. Hand-appends (agents following user CLAUDE.md instructions) can
+repairing — which for `pending.yaml` is the *same* `pending.yaml.lock`
+(`reconcile <target>.lock` intentionally equals `storage.pending_lock`'s lock
+name; rename neither without the other), so a repair cannot interleave with a
+live session's locked append/drain. Hand-appends (agents following user CLAUDE.md instructions) can
 still interleave textually — `reconcile_dup_headers.py` detects and repairs
 the corruption forms observed to date (duplicate headers, flow-empty
 `learnings: []` header variants); it refuses — leaving the file untouched and

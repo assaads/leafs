@@ -755,9 +755,18 @@ def pending_lock(tier_dir):
     """
     ensure_dir(tier_dir)
     lock_path = os.path.join(tier_dir, "pending.yaml.lock")
-    fh = open(lock_path, "a+")
     try:
+        fh = open(lock_path, "a+")
         fcntl.flock(fh, fcntl.LOCK_EX)
+    except OSError:
+        # Cannot open/flock the lock file (e.g. read-only tier dir). Degrade
+        # to UNLOCKED mode instead of raising — this preserves the pre-lock
+        # failure envelope, where save_pending silently no-ops on read-only
+        # dirs. (Also note: reconcile_dup_headers locks the same
+        # `pending.yaml.lock` name — do not rename either side.)
+        yield
+        return
+    try:
         yield
     finally:
         fh.close()  # closing releases the flock
@@ -766,8 +775,10 @@ def pending_lock(tier_dir):
 def append_pending(tier_dir, learning):
     """Append one learning under the exclusive lock (atomic vs other sessions).
 
-    Returns the new pending list length (or None if save_pending silently
-    failed its never-raise contract).
+    Returns the new pending list length. Write failures are silent: if the
+    disk is unwritable, save_pending's never-raise contract swallows the
+    OSError (there is no failure channel) and the returned length reflects
+    the in-memory append, not a confirmed disk write.
     """
     with pending_lock(tier_dir):
         pending = load_pending(tier_dir)

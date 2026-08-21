@@ -111,6 +111,7 @@ class TestMatcherFix:
         f = tmp_path / "pending.yaml"
         f.write_text("learnings: []\nlearnings:\n  - rule: \"x\"\n")
         rec.reconcile_duplicate_headers(f)
+        assert "x" in f.read_text()  # item survived the first repair
         rep2 = rec.reconcile_duplicate_headers(f)
         assert rep2["changed"] is False
 
@@ -129,6 +130,7 @@ class TestZeroHeaderAndRefusal:
         )
         rep = rec.reconcile_duplicate_headers(f)
         assert rep["changed"] is True
+        assert rep["safe_load_before"] == -1  # I/O-matrix row: pre-state unparseable
         assert rep["unioned_items"] == 2
         text = f.read_text()
         assert "tab-indented one" in text
@@ -170,6 +172,131 @@ class TestExitCodes:
             '  - rule: "kept lesson"\n'
         )
         assert rec.main([str(f)]) == 0
+
+
+class TestPatcherRound2:
+    """Round-2 adversarial-review findings (G1/G2/G5/G7/G9)."""
+
+    def test_bom_prefixed_dup_header_file_is_repaired(self, tmp_path):
+        """G1: a UTF-8 BOM before the first `learnings:` must not make the
+        header invisible to the matcher (repair no-op + storage refusal loop)."""
+        f = tmp_path / "pending.yaml"
+        f.write_bytes(
+            b"\xef\xbb\xbf"
+            b"learnings:\n"
+            b"  - rule: bom-a\n"
+            b"learnings:\n"
+            b"  - rule: bom-b\n"
+        )
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["changed"] is True
+        assert rep["headers_before"] == 2
+        text = f.read_text(encoding="utf-8")
+        assert text.count("learnings:") == 1
+        assert "bom-a" in text and "bom-b" in text
+
+    def test_non_list_inline_header_value_repairs_without_traceback(self, tmp_path):
+        """G2: `learnings: 5` in a dup block must be treated as an empty
+        block, not crash with TypeError."""
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            "learnings:\n"
+            "  - rule: keep-me\n"
+            "learnings: 5\n"
+        )
+        rep = rec.reconcile_duplicate_headers(f)  # must not raise TypeError
+        assert rep["changed"] is True
+        assert "keep-me" in f.read_text()
+
+    def test_main_returns_2_on_lock_open_oserror(self, tmp_path, capsys, monkeypatch):
+        """G5: an OSError acquiring the reconcile lock must exit 2 with a
+        clean message, not a traceback."""
+        import builtins
+
+        f = tmp_path / "pending.yaml"
+        f.write_text("learnings:\n  - rule: r\n")
+
+        real_open = builtins.open
+
+        def _no_lock(src, *a, **k):
+            if str(src).endswith(".lock"):
+                raise OSError("read-only file system")
+            return real_open(src, *a, **k)
+
+        monkeypatch.setattr(builtins, "open", _no_lock)
+        rc = rec.main([str(f)])  # must not raise
+        monkeypatch.undo()
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "error:" in err
+        assert "Traceback" not in err
+
+    def test_salvage_from_unverifiable_prestate_warns_and_exits_zero(
+        self, tmp_path, capsys
+    ):
+        """G7: form-B salvage (pre-state unparseable) exits 0 but MUST print
+        a warning that the recovered count is unverifiable."""
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            "learnings: []\n"
+            '  - rule: "salvaged"\n'
+            '    why: "w"\n'
+        )
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["safe_load_before"] == -1  # pins the unverifiable row
+        # re-corrupt: main() must itself see the unverifiable pre-state
+        f.write_text(
+            "learnings: []\n"
+            '  - rule: "salvaged-2"\n'
+            '    why: "w"\n'
+        )
+        capsys.readouterr()
+        rc = rec.main([str(f)])
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert "WARNING" in err
+        assert "unverifiable" in err.lower()
+
+    def test_reconcile_blocks_on_storage_pending_lock_held(self, tmp_path):
+        """G9 interlock: reconcile on pending.yaml takes the SAME
+        pending.yaml.lock as storage.pending_lock."""
+        import subprocess
+        import sys as _sys
+        import textwrap
+        import time
+
+        from scripts.lib import storage
+
+        f = tmp_path / "pending.yaml"
+        f.write_text("learnings: []\nlearnings:\n  - rule: x\n")
+
+        code = textwrap.dedent(f"""
+            import sys
+            sys.path.insert(0, "{Path(__file__).resolve().parents[1]}")
+            sys.path.insert(0, "{Path(__file__).resolve().parents[1] / 'scripts'}")
+            import reconcile_dup_headers as rec
+            rec.main(["{f}"])
+        """)
+        with storage.pending_lock(str(tmp_path)):
+            p = subprocess.Popen([_sys.executable, "-c", code])
+            try:
+                p.wait(timeout=2)
+                raise AssertionError(
+                    "reconcile finished while storage.pending_lock was held "
+                    "— lock-convention broken (reconcile not on pending.yaml.lock)"
+                )
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+        # lock released → reconcile completes and repairs
+        rc = subprocess.run(
+            [_sys.executable, "-c", code], timeout=30, capture_output=True
+        ).returncode
+        assert rc == 0
+        assert f.read_text().count("learnings:") == 1
 
 
 class TestAtomicWrite:

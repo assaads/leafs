@@ -82,20 +82,37 @@ def check_pending_invariant(path, key: str = "learnings"):
 def safe_append_pending(path, entry: dict, key: str = "learnings") -> int:
     """Append ``entry`` to the list under ``key`` in the YAML file at ``path``.
 
-    Delegates to the LOCKED ``storage.append_pending`` (exclusive flock +
-    atomic tmp/replace write), so this path is serialized against capture /
-    consolidate / refine writers instead of being a second unlocked writer.
-    Structurally incapable of emitting a duplicate header.
+    Two paths:
+
+    * ``pending.yaml`` + key ``learnings`` (the LeaFS default): delegate to
+      the LOCKED ``storage.append_pending`` (exclusive flock + atomic
+      tmp/replace write), serialized against capture / consolidate / refine
+      writers. Structurally incapable of emitting a duplicate header.
+
+    * any other path/key: generic unlocked load→append→write via
+      yaml.safe_load/safe_dump (no storage coupling — storage only knows
+      about ``pending.yaml``/``learnings``).
 
     Raises TypeError if ``entry`` is not a dict. Returns the new list length.
     """
     if not isinstance(entry, dict):
         raise TypeError("entry must be a dict")
     p = Path(path)
-    # Local import: storage imports this module locally (avoid import cycle).
-    from scripts.lib.storage import append_pending
+    if p.name == "pending.yaml" and key == "learnings":
+        # Local import: storage imports this module locally (avoid import cycle).
+        from scripts.lib.storage import append_pending
 
-    n = append_pending(str(p.parent), entry)
-    return n if n is not None else len(
-        (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get(key) or []
+        return append_pending(str(p.parent), entry)
+
+    # Generic path: preserve the caller's file and key.
+    data = yaml.safe_load(p.read_text(encoding="utf-8")) if p.exists() else None
+    data = data if isinstance(data, dict) else {}
+    items = data.get(key)
+    items = items if isinstance(items, list) else []
+    items.append(entry)
+    data[key] = items
+    p.write_text(
+        yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False),
+        encoding="utf-8",
     )
+    return len(items)

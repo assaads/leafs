@@ -38,6 +38,11 @@ def _flock(path):
     live session holding storage.pending_lock cannot interleave with our
     read→merge→backup→write span.
     """
+    # CONVENTION: the lock file name is `<target>.lock`. When target is
+    # pending.yaml this is EXACTLY storage.pending_lock's `pending.yaml.lock`
+    # — the two names are intentionally equal so a live session holding
+    # storage.pending_lock blocks a concurrent reconcile. DO NOT rename
+    # either without renaming the other.
     fh = open(str(path) + ".lock", "a+")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -64,6 +69,11 @@ def reconcile_duplicate_headers(path, key: str = "learnings", dry_run: bool = Fa
 
 def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
     text = p.read_text(encoding="utf-8")
+    # Strip a leading UTF-8 BOM (only the BOM char, not whitespace) so the
+    # first `key:` header is not invisible to the column-0 matcher — mirrors
+    # storage.load_pending's BOM handling. Without this, a BOM'd dup-header
+    # file no-ops here while load_pending rejects it → unrecoverable loop.
+    text = text.lstrip("﻿")
     lines = text.split("\n")
     hidx = [i for i, ln in enumerate(lines) if ln.startswith(f"{key}:")]
     if len(hidx) <= 1:
@@ -108,6 +118,10 @@ def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
     for seg in segments:
         try:
             items = (yaml.safe_load(seg) or {}).get(key) or []
+            if not isinstance(items, list):
+                # non-list inline value (e.g. `key: 5`, `key: {a: 1}`) — the
+                # block holds no item list, treat as empty rather than crash.
+                items = []
         except yaml.YAMLError:
             items = _salvage(seg)
         blocks.append(items)
@@ -121,7 +135,8 @@ def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
                 merged.append(it)
 
     try:
-        before = len((yaml.safe_load(text) or {}).get(key) or [])
+        _before = (yaml.safe_load(text) or {}).get(key) or []
+        before = len(_before) if isinstance(_before, list) else -1  # non-list == unparseable-equivalent
     except yaml.YAMLError:
         before = -1  # unparseable pre-state; the post-state check below still guards
 
@@ -155,10 +170,20 @@ def main(argv=None) -> int:
 
     try:
         rep = reconcile_duplicate_headers(a.file, a.key, a.dry_run)
-    except ValueError as e:
+    except (ValueError, TypeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(rep)
+    # Salvage from an unverifiable pre-state: we cannot prove nothing was
+    # lost (the pre-repair file did not parse). Warn loudly but still exit 0
+    # — the repair itself succeeded.
+    if rep["changed"] and not a.dry_run and rep["safe_load_before"] == -1:
+        print(
+            "WARNING: pre-state was unparseable — recovered-item count is "
+            "unverifiable against the original; a backup of the pre-state is "
+            "at the .bak-reconcile-* sibling. Inspect it before trusting.",
+            file=sys.stderr,
+        )
     # Warn only when data was actually LOST relative to the pre-state (before
     # is -1 for an unparseable pre-state, treated as 0). A fully successful
     # form-A repair has before == after (PyYAML last-key-wins already showed
