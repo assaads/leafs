@@ -307,3 +307,39 @@ class TestAtomicWrite:
         f.write_text(CORRUPTED)
         rec.reconcile_duplicate_headers(f)
         assert list(tmp_path.glob("pending.yaml.tmp*")) == []
+
+
+class TestHotfixBareSequence:
+    """2026-08-21 live incident: pending.yaml was a bare YAML sequence (no
+    `learnings:` header at all) — parses via safe_load as a list, so the
+    early no-op guard treated it as healthy while storage.load_pending
+    rejected it (0 headers → PendingCorruptError)."""
+
+    def test_bare_item_list_falls_through_to_salvage(self, tmp_path):
+        f = tmp_path / "pending.yaml"
+        f.write_text('- rule: "a"\n  type: "bugfix"\n- rule: "b"\n')
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["changed"] is True
+        assert rep["headers_before"] == 0
+        assert rep["unioned_items"] == 2
+        text = f.read_text()
+        assert text.count("learnings:") == 1
+        import yaml
+
+        items = (yaml.safe_load(text) or {}).get("learnings") or []
+        assert [it["rule"] for it in items] == ["a", "b"]
+        ok, msg = check_pending_invariant(f)
+        assert ok, msg
+
+    def test_dict_without_key_parseable_refuses_untouched(self, tmp_path):
+        """A parseable mapping that lacks `key` is NOT healthy — must fall
+        through, find nothing recoverable, and refuse with the file untouched
+        (no silent rewrite of unrelated content)."""
+        import pytest
+
+        f = tmp_path / "pending.yaml"
+        content = "other: 1\n"
+        f.write_text(content)
+        with pytest.raises(ValueError):
+            rec.reconcile_duplicate_headers(f)
+        assert f.read_text() == content  # untouched

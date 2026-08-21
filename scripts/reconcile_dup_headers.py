@@ -77,12 +77,19 @@ def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
     lines = text.split("\n")
     hidx = [i for i, ln in enumerate(lines) if ln.startswith(f"{key}:")]
     if len(hidx) <= 1:
+        # Healthy means: parses to a MAPPING carrying `key` (storage's shape).
+        # Anything else — unparseable (form B), a bare top-level SEQUENCE, a
+        # mapping missing `key` — must fall through to the salvage path; a
+        # bare-list pending.yaml is exactly what load_pending rejects while
+        # safe_load happily parses (live incident 2026-08-21).
         try:
-            yaml.safe_load(text)
-            return {"changed": False, "headers_before": len(hidx), "blocks_merged": 0,
-                    "unioned_items": None, "safe_load_before": None, "safe_load_after": None}
+            loaded = yaml.safe_load(text)
         except yaml.YAMLError:
             pass  # single header but unparseable (form B) — fall through to salvage
+        else:
+            if isinstance(loaded, dict) and key in loaded:
+                return {"changed": False, "headers_before": len(hidx), "blocks_merged": 0,
+                        "unioned_items": None, "safe_load_before": None, "safe_load_after": None}
 
     def _salvage(seg: str) -> list:
         """Recover items from an unparseable block (e.g. `key: []` header with
@@ -114,17 +121,24 @@ def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
             end = hidx[bi + 1] if bi + 1 < len(hidx) else len(lines)
             segments.append("\n".join(lines[start:end]))
 
-    blocks = []
-    for seg in segments:
+    def _parse_block(seg: str) -> list:
         try:
-            items = (yaml.safe_load(seg) or {}).get(key) or []
+            loaded = yaml.safe_load(seg)
+            if not isinstance(loaded, dict):
+                # parses, but not the `{key: [...]}` shape (e.g. a bare item
+                # list, live form 2026-08-21) — route through salvage, which
+                # re-parses the dedented body under a fresh header.
+                return _salvage(seg)
+            items = loaded.get(key) or []
             if not isinstance(items, list):
                 # non-list inline value (e.g. `key: 5`, `key: {a: 1}`) — the
                 # block holds no item list, treat as empty rather than crash.
                 items = []
+            return items
         except yaml.YAMLError:
-            items = _salvage(seg)
-        blocks.append(items)
+            return _salvage(seg)
+
+    blocks = [_parse_block(seg) for seg in segments]
 
     seen, merged = set(), []
     for block in blocks:  # union in order; dedup identical items across blocks
@@ -135,8 +149,9 @@ def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
                 merged.append(it)
 
     try:
-        _before = (yaml.safe_load(text) or {}).get(key) or []
-        before = len(_before) if isinstance(_before, list) else -1  # non-list == unparseable-equivalent
+        _loaded = yaml.safe_load(text)
+        _before = _loaded.get(key) if isinstance(_loaded, dict) else None
+        before = len(_before) if isinstance(_before, list) else -1  # non-dict/non-list == unparseable-equivalent
     except yaml.YAMLError:
         before = -1  # unparseable pre-state; the post-state check below still guards
 
