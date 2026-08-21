@@ -82,8 +82,9 @@ def check_pending_invariant(path, key: str = "learnings"):
 def safe_append_pending(path, entry: dict, key: str = "learnings") -> int:
     """Append ``entry`` to the list under ``key`` in the YAML file at ``path``.
 
-    Loads via ``yaml.safe_load`` (the parser — single source of truth),
-    extends the existing list in place, and dumps with one top-level header.
+    Delegates to the LOCKED ``storage.append_pending`` (exclusive flock +
+    atomic tmp/replace write), so this path is serialized against capture /
+    consolidate / refine writers instead of being a second unlocked writer.
     Structurally incapable of emitting a duplicate header.
 
     Raises TypeError if ``entry`` is not a dict. Returns the new list length.
@@ -91,17 +92,10 @@ def safe_append_pending(path, entry: dict, key: str = "learnings") -> int:
     if not isinstance(entry, dict):
         raise TypeError("entry must be a dict")
     p = Path(path)
-    data = yaml.safe_load(p.read_text(encoding="utf-8")) if p.exists() else None
-    if not isinstance(data, dict):
-        data = {}
-    items = data.get(key) or []
-    if not isinstance(items, list):
-        items = []
-    items.append(entry)
-    data[key] = items
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(
-        yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False),
-        encoding="utf-8",
+    # Local import: storage imports this module locally (avoid import cycle).
+    from scripts.lib.storage import append_pending
+
+    n = append_pending(str(p.parent), entry)
+    return n if n is not None else len(
+        (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get(key) or []
     )
-    return len(items)

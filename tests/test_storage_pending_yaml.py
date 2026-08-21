@@ -114,7 +114,8 @@ class TestPendingLock:
         assert text.count("learnings:") == 1
 
     def test_concurrent_appends_lose_nothing(self, tmp_path):
-        """20 subprocesses x 5 appends each -> all 100 present, header count 1."""
+        """20 subprocesses x 5 appends each -> all 100 present, header count 1.
+        P11: bounded wait — a deadlock fails loudly instead of hanging."""
         import subprocess
         import sys
 
@@ -127,7 +128,12 @@ class TestPendingLock:
                 storage.append_pending("{tmp_path}", {{"rule": f"p{{sys.argv[1]}}-{{i}}", "type": "bugfix"}})
         """)
         procs = [subprocess.Popen([sys.executable, "-c", code, str(n)]) for n in range(20)]
-        assert all(p.wait() == 0 for p in procs)
+        try:
+            assert all(p.wait(timeout=60) == 0 for p in procs)
+        except subprocess.TimeoutExpired:
+            for pr in procs:
+                pr.kill()
+            raise AssertionError("concurrent append_pending deadlocked (>60s) — lock regression")
         pend = storage.load_pending(str(tmp_path))
         assert len(pend) == 100
         assert (tmp_path / "pending.yaml").read_text().count("learnings:") == 1
@@ -138,3 +144,63 @@ class TestAtomicSavePending:
         storage.save_pending(str(tmp_path), [{"rule": "x", "type": "bugfix"}])
         assert list(tmp_path.glob("pending.yaml.tmp*")) == []
         assert storage.load_pending(str(tmp_path))[0]["rule"] == "x"
+
+    def test_save_pending_cleans_tmp_on_failed_replace_and_never_raises(self, tmp_path, monkeypatch):
+        """P6: a failing os.replace must not raise and must not orphan the tmp file."""
+        import os as _os
+
+        def _boom(src, dst):
+            raise OSError("replace failed")
+
+        monkeypatch.setattr(storage.os, "replace", _boom)
+        storage.save_pending(str(tmp_path), [{"rule": "y", "type": "bugfix"}])
+        assert list(tmp_path.glob("pending.yaml.tmp*")) == []
+        monkeypatch.undo()
+        # normal save still round-trips after the failure path
+        storage.save_pending(str(tmp_path), [{"rule": "z", "type": "bugfix"}])
+        assert storage.load_pending(str(tmp_path))[0]["rule"] == "z"
+        assert list(tmp_path.glob("pending.yaml.tmp*")) == []
+
+
+class TestLockRegressionPins:
+    """P11: pins for already-implemented lock behavior — if any of these
+    FAILS, that is a real bug (lock leaked or not respected)."""
+
+    def test_lock_released_on_exception(self, tmp_path):
+        import pytest
+
+        _write(tmp_path / "pending.yaml", "learnings:\nlearnings:\n  - rule: dup\n")
+        with pytest.raises(storage.PendingCorruptError):
+            storage.append_pending(str(tmp_path), {"rule": "r", "type": "bugfix"})
+        # rewrite clean, then prove the crashed holder's flock was released
+        _write(tmp_path / "pending.yaml", "learnings:\n  - rule: base\n")
+        storage.append_pending(str(tmp_path), {"rule": "after", "type": "bugfix"})
+        rules = [p["rule"] for p in storage.load_pending(str(tmp_path))]
+        assert "after" in rules
+
+    def test_append_pending_blocks_on_externally_held_lock(self, tmp_path):
+        import fcntl
+        import pytest
+        import subprocess
+        import sys
+
+        lock_fh = open(tmp_path / "pending.yaml.lock", "a+")
+        try:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            code = textwrap.dedent(f"""
+                import sys
+                sys.path.insert(0, "{Path(__file__).resolve().parents[1]}")
+                from scripts.lib import storage
+                storage.append_pending("{tmp_path}", {{"rule": "blocked", "type": "bugfix"}})
+            """)
+            p = subprocess.Popen([sys.executable, "-c", code])
+            with pytest.raises(subprocess.TimeoutExpired):
+                p.wait(timeout=5)  # blocked == respects the lock
+            p.kill()
+            p.wait()
+        finally:
+            fcntl.flock(lock_fh, fcntl.LOCK_UN)
+            lock_fh.close()
+        # lock released → a follow-up in-process append works
+        storage.append_pending(str(tmp_path), {"rule": "after", "type": "bugfix"})
+        assert "after" in [x["rule"] for x in storage.load_pending(str(tmp_path))]

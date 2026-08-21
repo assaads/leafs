@@ -19,11 +19,31 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
+import os
 import shutil
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
+
+
+@contextmanager
+def _flock(path):
+    """Exclusive lock on the TARGET file's own ``<path>.lock``.
+
+    The CLI is generic (``--key``), so we cannot reuse storage's
+    pending.yaml.lock — we lock whatever file we are about to repair so a
+    live session holding storage.pending_lock cannot interleave with our
+    read→merge→backup→write span.
+    """
+    fh = open(str(path) + ".lock", "a+")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+    finally:
+        fh.close()  # closing releases the flock
 
 
 def _fingerprint(item) -> str:
@@ -38,6 +58,11 @@ def reconcile_duplicate_headers(path, key: str = "learnings", dry_run: bool = Fa
     safe_load_before, safe_load_after.
     """
     p = Path(path)
+    with _flock(p):
+        return _reconcile_locked(p, key, dry_run)
+
+
+def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
     text = p.read_text(encoding="utf-8")
     lines = text.split("\n")
     hidx = [i for i, ln in enumerate(lines) if ln.startswith(f"{key}:")]
@@ -53,21 +78,34 @@ def reconcile_duplicate_headers(path, key: str = "learnings", dry_run: bool = Fa
         """Recover items from an unparseable block (e.g. `key: []` header with
         indented items hand-appended after it — live corruption 2026-08-16).
         Strip header line(s), dedent the body to column 0, re-parse under a
-        fresh header. Raises the original error if salvage yields nothing."""
+        fresh header. Raises ValueError if salvage cannot re-parse."""
         body = [ln for ln in seg.splitlines() if not ln.startswith(f"{key}:")]
         if not any(ln.strip() for ln in body):
             raise ValueError(f"salvage found no item lines in: {seg[:80]!r}")
         indents = [len(ln) - len(ln.lstrip()) for ln in body if ln.strip()]
         base = min(indents)
-        text = f"{key}:\n" + "\n".join(
+        retext = f"{key}:\n" + "\n".join(
             (ln[base:] if ln.strip() else "") for ln in body
         )
-        return (yaml.safe_load(text) or {}).get(key) or []
+        try:
+            return (yaml.safe_load(retext) or {}).get(key) or []
+        except yaml.YAMLError as e:
+            raise ValueError(
+                f"salvage failed to re-parse segment {seg[:80]!r}: {e}"
+            ) from e
+
+    # hidx == 0 + unparseable: the WHOLE text is one salvage block (the block
+    # loop below would otherwise see zero headers and silently wipe the file).
+    segments = []
+    if len(hidx) == 0:
+        segments = [text]
+    else:
+        for bi, start in enumerate(hidx):
+            end = hidx[bi + 1] if bi + 1 < len(hidx) else len(lines)
+            segments.append("\n".join(lines[start:end]))
 
     blocks = []
-    for bi, start in enumerate(hidx):
-        end = hidx[bi + 1] if bi + 1 < len(hidx) else len(lines)
-        seg = "\n".join(lines[start:end])
+    for seg in segments:
         try:
             items = (yaml.safe_load(seg) or {}).get(key) or []
         except yaml.YAMLError:
@@ -87,13 +125,19 @@ def reconcile_duplicate_headers(path, key: str = "learnings", dry_run: bool = Fa
     except yaml.YAMLError:
         before = -1  # unparseable pre-state; the post-state check below still guards
 
+    if before == -1 and not merged:
+        raise ValueError(
+            f"{p}: pre-state is unparseable and salvage recovered no items; "
+            f"refusing to overwrite — file left untouched"
+        )
+
     if not dry_run:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         shutil.copy2(p, p.with_suffix(p.suffix + f".bak-reconcile-{stamp}"))
-        p.write_text(
-            yaml.safe_dump({key: merged}, sort_keys=False, allow_unicode=True, default_flow_style=False),
-            encoding="utf-8",
-        )
+        tmp = str(p) + ".tmp-reconcile"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(yaml.safe_dump({key: merged}, sort_keys=False, allow_unicode=True, default_flow_style=False))
+        os.replace(tmp, p)
         after = len((yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get(key) or [])
     else:
         after = len(merged)
@@ -109,9 +153,17 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
 
-    rep = reconcile_duplicate_headers(a.file, a.key, a.dry_run)
+    try:
+        rep = reconcile_duplicate_headers(a.file, a.key, a.dry_run)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     print(rep)
-    if rep["changed"] and not a.dry_run and rep["safe_load_after"] <= max(rep["safe_load_before"], 0):
+    # Warn only when data was actually LOST relative to the pre-state (before
+    # is -1 for an unparseable pre-state, treated as 0). A fully successful
+    # form-A repair has before == after (PyYAML last-key-wins already showed
+    # all items) and must exit 0.
+    if rep["changed"] and not a.dry_run and rep["safe_load_after"] < max(rep["safe_load_before"], 0):
         print("WARNING: no net recovery — investigate before trusting", file=sys.stderr)
         return 2
     return 0

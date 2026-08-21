@@ -299,13 +299,16 @@ flagged for human review unless `auto_propagate: true` (default false).
 ## Concurrency
 
 Multiple live sessions write `pending.yaml` concurrently (capture appends on
-UserPromptSubmit; consolidate drains on PostToolUse). All read-modify-write is
-serialized through an exclusive `fcntl` lock on `pending.yaml.lock`
-(`storage.pending_lock` / `storage.append_pending`), and `save_pending` is an
-atomic tmp+`os.replace`. Hand-appends (agents following user CLAUDE.md
-instructions) can still interleave textually — `reconcile_dup_headers.py`
-detects and repairs every known corruption form, including the flow-empty
-`learnings: []` header variants.
+UserPromptSubmit; consolidate drains on PostToolUse). The capture /
+consolidate / refine writers are serialized through an exclusive `fcntl` lock
+on `pending.yaml.lock` (`storage.pending_lock` / `storage.append_pending`),
+`save_pending` is an atomic tmp+`os.replace`, and `reconcile_dup_headers.py`
+takes its own exclusive lock on the target file's `<path>.lock` while
+repairing. Hand-appends (agents following user CLAUDE.md instructions) can
+still interleave textually — `reconcile_dup_headers.py` detects and repairs
+the corruption forms observed to date (duplicate headers, flow-empty
+`learnings: []` header variants); it refuses — leaving the file untouched and
+exiting 2 — when salvage cannot recover items.
 
 ## Learning Format
 

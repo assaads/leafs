@@ -113,3 +113,70 @@ class TestMatcherFix:
         rec.reconcile_duplicate_headers(f)
         rep2 = rec.reconcile_duplicate_headers(f)
         assert rep2["changed"] is False
+
+
+class TestZeroHeaderAndRefusal:
+    """P1: hidx == 0 + unparseable must salvage the whole text or refuse."""
+
+    def test_zero_header_salvageable_recovers_items(self, tmp_path):
+        # 0 `learnings:` headers, whole-file YAMLError (tab indentation),
+        # but the body re-parses after dedent — items must be recovered.
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            "\t- rule: \"tab-indented one\"\n"
+            "\t  tags: [infra]\n"
+            "\t- rule: \"tab-indented two\"\n"
+        )
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["changed"] is True
+        assert rep["unioned_items"] == 2
+        text = f.read_text()
+        assert "tab-indented one" in text
+        assert "tab-indented two" in text
+
+    def test_zero_header_unsalvageable_refuses_and_leaves_file_untouched(self, tmp_path):
+        f = tmp_path / "pending.yaml"
+        garbage = "@@@ ??? :::\n(((\n"
+        f.write_text(garbage)
+        import pytest
+
+        with pytest.raises(ValueError):
+            rec.reconcile_duplicate_headers(f)
+        assert f.read_text() == garbage  # untouched on disk
+
+
+class TestSalvageErrorHandling:
+    """P3: unparseable salvage body → clean exit 2, no traceback."""
+
+    def test_main_returns_2_on_unparseable_salvage(self, tmp_path, capsys):
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            "learnings: []\n"
+            '  - rule: ok\n'
+            '  - broken: [unclosed\n'
+        )
+        rc = rec.main([str(f)])  # must not raise
+        assert rc == 2
+
+
+class TestExitCodes:
+    """P4: successful form-A repair must exit 0 (last-key-wins made before==after)."""
+
+    def test_form_a_successful_repair_exits_zero(self, tmp_path, capsys):
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            "learnings: []\n"
+            "learnings:\n"
+            '  - rule: "kept lesson"\n'
+        )
+        assert rec.main([str(f)]) == 0
+
+
+class TestAtomicWrite:
+    """P2: no .tmp-reconcile debris after a repair."""
+
+    def test_no_tmp_reconcile_debris_after_repair(self, tmp_path):
+        f = tmp_path / "pending.yaml"
+        f.write_text(CORRUPTED)
+        rec.reconcile_duplicate_headers(f)
+        assert list(tmp_path.glob("pending.yaml.tmp*")) == []

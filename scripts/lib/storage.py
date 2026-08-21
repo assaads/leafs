@@ -764,23 +764,29 @@ def pending_lock(tier_dir):
 
 
 def append_pending(tier_dir, learning):
-    """Append one learning under the exclusive lock (atomic vs other sessions)."""
+    """Append one learning under the exclusive lock (atomic vs other sessions).
+
+    Returns the new pending list length (or None if save_pending silently
+    failed its never-raise contract).
+    """
     with pending_lock(tier_dir):
         pending = load_pending(tier_dir)
         pending.append(learning)
         save_pending(tier_dir, pending)
+        return len(pending)
 
 
 def save_pending(tier_dir, learnings):
     """Write pending.yaml with list of learnings (YAML, single header).
 
-    Atomic (tmp + os.replace): concurrent readers never observe a truncated
-    file, and a crash mid-write cannot destroy the previous queue.
+    Atomic (tmp + fsync + os.replace): concurrent readers never observe a
+    truncated file, and the tmp file is best-effort unlinked if the dump or
+    replace fails (no debris). Never raises (OSError swallowed).
     """
     path = os.path.join(tier_dir, "pending.yaml")
+    tmp = path + f".tmp-{os.getpid()}"
     try:
         ensure_dir(os.path.dirname(path))
-        tmp = path + f".tmp-{os.getpid()}"
         with open(tmp, "w", encoding="utf-8") as f:
             yaml.safe_dump(
                 {"learnings": learnings},
@@ -789,9 +795,14 @@ def save_pending(tier_dir, learnings):
                 allow_unicode=True,
                 default_flow_style=False,
             )
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     except OSError:
-        pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1380,7 +1391,13 @@ def consolidate_pending(tier_dir):
             _restore_tag_snapshots(tier_dir, tag_snapshots)
             if backup_path and os.path.exists(backup_path):
                 try:
-                    shutil.copy2(backup_path, os.path.join(tier_dir, "pending.yaml"))
+                    with open(backup_path, "rb") as bf:
+                        backup_bytes = bf.read()
+                    dst = os.path.join(tier_dir, "pending.yaml")
+                    tmp = dst + f".tmp-{os.getpid()}"
+                    with open(tmp, "wb") as tf:
+                        tf.write(backup_bytes)
+                    os.replace(tmp, dst)  # atomic restore — no torn pending.yaml
                 except OSError:
                     pass
             raise RuntimeError(failure_msg)
