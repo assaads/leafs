@@ -151,6 +151,11 @@ class TestSalvageErrorHandling:
     """P3: unparseable salvage body → clean exit 2, no traceback."""
 
     def test_main_returns_2_on_unparseable_salvage(self, tmp_path, capsys):
+        """Updated 2026-08-21: per-item salvage — a bad chunk among good ones
+        is now SKIPPED (good items recovered, exit 0), not a hard failure.
+        All-bad salvage still refuses (see TestMixedIndentSalvage)."""
+        import yaml
+
         f = tmp_path / "pending.yaml"
         f.write_text(
             "learnings: []\n"
@@ -158,7 +163,9 @@ class TestSalvageErrorHandling:
             '  - broken: [unclosed\n'
         )
         rc = rec.main([str(f)])  # must not raise
-        assert rc == 2
+        assert rc == 0
+        items = (yaml.safe_load(f.read_text()) or {}).get("learnings") or []
+        assert [it["rule"] for it in items] == ["ok"]  # bad chunk skipped
 
 
 class TestExitCodes:
@@ -343,3 +350,63 @@ class TestHotfixBareSequence:
         with pytest.raises(ValueError):
             rec.reconcile_duplicate_headers(f)
         assert f.read_text() == content  # untouched
+
+
+class TestMixedIndentSalvage:
+    """2026-08-21 live incident: corrupt pending.yaml had MIXED indentation —
+    7 bare col-0 `- rule:` items followed by a trailing `learnings:` header
+    with one indented (col-2) item. The old uniform-dedent salvage recovered
+    only the indented item and OVERWROTE the file (7 lessons lost)."""
+
+    def _mixed_content(self):
+        parts = []
+        for i in range(1, 8):
+            parts.append(f'- rule: "bare item {i}"\n  type: "bugfix"')
+        parts.append("learnings:")
+        parts.append('  - rule: "indented item 8"\n    type: "pattern"')
+        return "\n".join(parts) + "\n"
+
+    def test_mixed_indent_recovers_all_items(self, tmp_path):
+        import yaml
+
+        f = tmp_path / "pending.yaml"
+        f.write_text(self._mixed_content())
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["changed"] is True
+        text = f.read_text()
+        assert text.count("learnings:") == 1
+        items = (yaml.safe_load(text) or {}).get("learnings") or []
+        rules = [it["rule"] for it in items]
+        assert len(rules) == 8
+        for i in range(1, 8):
+            assert f"bare item {i}" in rules
+        assert "indented item 8" in rules
+        ok, msg = check_pending_invariant(f)
+        assert ok, msg
+
+    def test_all_unrecoverable_refuses_untouched(self, tmp_path):
+        import pytest
+
+        f = tmp_path / "pending.yaml"
+        content = "- rule: [unclosed\nnot yaml: {{{\nlearnings:\n  - rule: [also bad\n"
+        f.write_text(content)
+        with pytest.raises(ValueError):
+            rec.reconcile_duplicate_headers(f)
+        assert f.read_text() == content  # untouched
+
+    def test_one_bad_chunk_skipped_good_recovered(self, tmp_path):
+        import yaml
+
+        f = tmp_path / "pending.yaml"
+        f.write_text(
+            '- rule: "good one"\n  type: "bugfix"\n'
+            "- rule: [broken chunk\n"
+            '- rule: "good two"\n  type: "pattern"\n'
+        )
+        rep = rec.reconcile_duplicate_headers(f)
+        assert rep["changed"] is True
+        text = f.read_text()
+        rules = [it["rule"] for it in (yaml.safe_load(text) or {}).get("learnings") or []]
+        assert rules == ["good one", "good two"]
+        ok, msg = check_pending_invariant(f)
+        assert ok, msg

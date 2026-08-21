@@ -91,25 +91,60 @@ def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
                 return {"changed": False, "headers_before": len(hidx), "blocks_merged": 0,
                         "unioned_items": None, "safe_load_before": None, "safe_load_after": None}
 
+    import re as _re
+
     def _salvage(seg: str) -> list:
-        """Recover items from an unparseable block (e.g. `key: []` header with
-        indented items hand-appended after it — live corruption 2026-08-16).
-        Strip header line(s), dedent the body to column 0, re-parse under a
-        fresh header. Raises ValueError if salvage cannot re-parse."""
+        """Recover items from an unparseable block by PER-ITEM salvage.
+
+        Live corruption 2026-08-21: mixed indentation (col-0 items followed
+        by a `key:` header with deeper-indented items). A single uniform
+        dedent by the whole body's min indent cannot parse items at
+        different levels and loses all but the deepest block. Instead, split
+        the body into chunks at every item-starter line (`^\\s*- \\S`), dedent
+        each chunk by its own min indent, and parse it alone under a fresh
+        header. Chunks that fail to parse are skipped (counted); raises
+        ValueError only when salvage recovers nothing at all."""
         body = [ln for ln in seg.splitlines() if not ln.startswith(f"{key}:")]
         if not any(ln.strip() for ln in body):
             raise ValueError(f"salvage found no item lines in: {seg[:80]!r}")
-        indents = [len(ln) - len(ln.lstrip()) for ln in body if ln.strip()]
-        base = min(indents)
-        retext = f"{key}:\n" + "\n".join(
-            (ln[base:] if ln.strip() else "") for ln in body
-        )
-        try:
-            return (yaml.safe_load(retext) or {}).get(key) or []
-        except yaml.YAMLError as e:
+        chunks, cur = [], []
+        for ln in body:
+            if _re.match(r"^\s*- \S", ln):
+                if cur:
+                    chunks.append(cur)
+                cur = [ln]
+            elif cur:
+                cur.append(ln)
+        if cur:
+            chunks.append(cur)
+        results, skipped = [], 0
+        for chunk in chunks:
+            indents = [len(ln) - len(ln.lstrip()) for ln in chunk if ln.strip()]
+            if not indents:
+                skipped += 1
+                continue
+            base = min(indents)
+            retext = f"{key}:\n" + "\n".join(
+                (ln[base:] if ln.strip() else "") for ln in chunk
+            )
+            try:
+                loaded = yaml.safe_load(retext)
+            except yaml.YAMLError:
+                skipped += 1
+                continue
+            items = (loaded or {}).get(key) if isinstance(loaded, dict) else loaded
+            if isinstance(items, list):
+                results.extend(it for it in items if isinstance(it, dict))
+            elif isinstance(loaded, dict):
+                skipped += 1
+        if not results:
+            # Nothing recoverable chunk-wise; refuse as before (the caller's
+            # all-unrecoverable refusal semantics rely on this ValueError).
             raise ValueError(
-                f"salvage failed to re-parse segment {seg[:80]!r}: {e}"
-            ) from e
+                f"salvage failed to re-parse any item in segment {seg[:80]!r} "
+                f"({skipped} chunk(s) skipped)"
+            )
+        return results
 
     # hidx == 0 + unparseable: the WHOLE text is one salvage block (the block
     # loop below would otherwise see zero headers and silently wipe the file).
@@ -117,6 +152,13 @@ def _reconcile_locked(p, key: str, dry_run: bool) -> dict:
     if len(hidx) == 0:
         segments = [text]
     else:
+        # Live corruption 2026-08-21: bare col-0 items BEFORE the first
+        # `key:` header. They live outside every header segment, so without
+        # a leading pre-header segment they are silently dropped. Only add
+        # it when non-blank content precedes the first header (empty for
+        # all healthy/legacy forms).
+        if any(ln.strip() for ln in lines[: hidx[0]]):
+            segments.append("\n".join(lines[: hidx[0]]))
         for bi, start in enumerate(hidx):
             end = hidx[bi + 1] if bi + 1 < len(hidx) else len(lines)
             segments.append("\n".join(lines[start:end]))
